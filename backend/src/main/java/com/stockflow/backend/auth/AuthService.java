@@ -10,20 +10,26 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 import com.stockflow.backend.role.Role;
 import com.stockflow.backend.user.User;
+import com.stockflow.backend.auth.JwtService;
 
-import java.beans.Transient;
 import java.nio.charset.StandardCharsets;
 
 @Service
-public class AuthServices {
+public class AuthService {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final RoleRepository roleRepository;
+    private final JwtService jwtService;
 
-    public AuthServices(UserRepository userRepository, PasswordEncoder passwordEncoder, RoleRepository roleRepository) {
+    public AuthService(UserRepository userRepository,
+                       PasswordEncoder passwordEncoder,
+                       RoleRepository roleRepository,
+                        JwtService jwtService) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.roleRepository = roleRepository;
+        this.jwtService = jwtService;
+
     }
     @Transactional
     public long register(RegisterRequest request){
@@ -54,4 +60,18 @@ public class AuthServices {
 
         return savedUser.getId();
     }
+
+    @Transactional
+    public String login(LoginRequest request){
+        User user = userRepository.findByUsername(request.username()).orElseThrow(()->new ResponseStatusException(HttpStatus.UNAUTHORIZED,"账号或密码错误"));
+        if (!user.isEnabled()){
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,"账号已被禁用");
+        }
+        boolean psswordMatches = passwordEncoder.matches(request.password(),user.getPasswordHash());
+        if (!psswordMatches){
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"账号或密码错误");
+        }
+        return jwtService.generateAccessToken(user);
+    }
+
 }
