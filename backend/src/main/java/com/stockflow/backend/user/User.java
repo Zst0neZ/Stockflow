@@ -54,4 +54,50 @@ public class User {
         updatedAt = Instant.now();
     }
 
+    public User(String username, String passwordHash, String displayName){
+        this.username = username;
+        this.passwordHash = passwordHash;
+        this.displayName = displayName;
+    }
+
+    public void addRole(Role role){
+        this.roles.add(role);
+    }
+
+    public Long getId() {
+        return id;
+    }
+
+    public String getUsername() {
+        return username;
+    }
+
+    public String getPasswordHash() {
+        return passwordHash;
+    }
+
+    public String getDisplayName() {
+        return displayName;
+    }
+
+    public boolean isEnabled() {
+        return enabled;
+    }
+
+    public long getAuthVersion() {
+        return authVersion;
+    }
+
+    public Instant getCreatedAt() {
+        return createdAt;
+    }
+
+    public Instant getUpdatedAt() {
+        return updatedAt;
+    }
+
+    public Set<Role> getRoles() {
+        return roles;
+    }
+
 }
