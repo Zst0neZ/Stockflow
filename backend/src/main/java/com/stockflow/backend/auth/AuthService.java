@@ -62,7 +62,7 @@ public class AuthService {
     }
 
     @Transactional
-    public String login(LoginRequest request){
+    public LoginResponse login(LoginRequest request){
         User user = userRepository.findByUsername(request.username()).orElseThrow(()->new ResponseStatusException(HttpStatus.UNAUTHORIZED,"账号或密码错误"));
         if (!user.isEnabled()){
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,"账号已被禁用");
@@ -71,7 +71,13 @@ public class AuthService {
         if (!psswordMatches){
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"账号或密码错误");
         }
-        return jwtService.generateAccessToken(user);
+        String token = jwtService.generateAccessToken(user);
+        LoginResponse.UserInfo userInfo =
+                new LoginResponse.UserInfo(user.getId().toString(),
+                        user.getUsername(),
+                        user.getDisplayName(),
+                        user.getRoles().stream().map(Role::getCode).toList());
+        return new LoginResponse(token, "Bearer", userInfo);
     }
 
 }

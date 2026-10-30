@@ -36,15 +36,9 @@ public class AuthController {
     public LoginResponse login(
             @Valid @RequestBody LoginRequest request
     ) {
-        String token = authService.login(request);
-        return new LoginResponse(token, "Bearer");
+        return authService.login(request);
     }
-    public record LoginResponse(
-            String token,
-            String tokenType
-    ){
 
-    }
     @GetMapping("/me")
     public MeResponse me(
             @AuthenticationPrincipal Jwt jwt
