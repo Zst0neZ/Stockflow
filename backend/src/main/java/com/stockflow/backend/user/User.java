@@ -64,6 +64,12 @@ public class User {
         this.roles.add(role);
     }
 
+    public void replaceRoles(Set<Role> newRoles) {
+        roles.clear();
+        roles.addAll(newRoles);
+        authVersion = Math.incrementExact(authVersion);
+    }
+
     public Long getId() {
         return id;
     }

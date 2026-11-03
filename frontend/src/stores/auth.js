@@ -5,8 +5,9 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref('')
   const user = ref(null)
 
-
   const isLoggedIn = computed(() => Boolean(token.value))
+  const isAdmin = computed(() => user.value?.roles?.includes('admin') === true)
+  const isOperator = computed(() => user.value?.roles?.includes('operator') === true)
 
   function setSession(accessToken, userInfo) {
     token.value = accessToken
@@ -22,6 +23,8 @@ export const useAuthStore = defineStore('auth', () => {
     token,
     user,
     isLoggedIn,
+    isAdmin,
+    isOperator,
     setSession,
     logout,
   }
