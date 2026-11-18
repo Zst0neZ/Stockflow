@@ -1,0 +1,21 @@
+package com.stockflow.backend.warehouse;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+public interface WarehouseRepository extends JpaRepository<Warehouse, Long> {
+    boolean existsByCode(String code);
+    boolean existsByCodeAndIdNot(String code, Long id);
+
+    @Query("""
+            select w from Warehouse w
+            where (lower(w.code) like lower(concat('%', :keyword, '%'))
+                or lower(w.name) like lower(concat('%', :keyword, '%'))
+                or lower(w.address) like lower(concat('%', :keyword, '%')))
+              and (:enabled is null or w.enabled = :enabled)
+            """)
+    Page<Warehouse> search(@Param("keyword") String keyword, @Param("enabled") Boolean enabled, Pageable pageable);
+}
