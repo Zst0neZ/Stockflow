@@ -55,6 +55,8 @@ JWT 使用 HS256，签发有效期为 15 分钟。包含 `iss=stockflow`、`sub=
 | GET | `/api/auth/me` | 读取已认证 Token 中的用户 ID | 200 | 是 |
 | GET | `/api/users` | 查询用户列表和角色 | 200 | 是，必须有 `admin` |
 | PUT | `/api/users/{userId}/roles` | 替换其他用户的角色集合 | 200 | 是，必须有 `admin` |
+| POST | `/api/ai/chat` | 连续问答与 SKU 库存查询 | 200 | 是，任何已认证角色 |
+| DELETE | `/api/ai/conversations/{conversationId}` | 删除当前用户的对话上下文 | 204 | 是 |
 | GET | `/actuator/health` | Actuator 健康检查 | 通常 200 | 否 |
 | GET | `/actuator` | Actuator 默认端点发现入口 | 通常 200 | 否 |
 
@@ -393,3 +395,99 @@ request('/auth/login', {
 ```
 
 每条操作使用独立且稳定的 `requestId`。同一编号重试相同内容会返回原结果；类型、商品、仓库、数量、原因或备注任一不同则返回 `409`。同一批次不得出现重复编号。AI 使用边界见 [AI_BOUNDARIES.md](AI_BOUNDARIES.md)。
+
+## AI 连续问答（2026-11-18 新增）
+
+`POST /api/ai/chat`，需要有效登录 Token，任何已认证角色均可使用。
+使用 `Content-Type: application/json`，首次请求为 `{"message":"查询SKU-1库存"}`，
+成功返回 `{"reply":"模型回答","inventoryLookups":[],"conversationId":"服务端生成的UUID","inventoryDraft":null,"inventorySearches":[]}`。
+后续请求发送 `{"message":"哪些仓库低库存？","conversationId":"上一轮返回的UUID"}`。
+`conversationId` 可省略或为null，表示新建对话；非空时必须为小写标准UUID。
+`message` 必须为非空白字符串，最多 2000 个 Java 字符；
+校验失败返回 400，未认证返回 401。客户端不能指定模型、系统提示词或其他用户身份。
+
+默认未启用 AI 时返回 503；启用 `ai` profile 并设置 `DEEPSEEK_API_KEY` 后使用
+DeepSeek `deepseek-flash`。上游调用异常或空回答返回 502，响应只包含简短 `message`，
+不暴露供应商异常正文。具体启动配置见 README。
+
+对话按 JWT 用户ID与会话UUID隔离，客户端不能指定所属用户。未知、过期或其他用户的会话返回404；
+同一会话正在处理时返回409。保留最近最多5轮成功问答、12000字符，历史回答最长保留4000字符；
+失败请求不保存，不记录工具响应明细。闲置30分钟过期并在后续访问时清理，全局最多256个会话，
+容量满时新建返回503。内存重启后清空，客户端需要新建对话。不包含RAG；聊天接口不执行业务写操作，可返回待确认的库存草稿。
+提供只读工具 `queryInventoryBySku(sku, page)`，只接受保留的用户历史消息或本次输入中出现的 SKU，精确区分大小写，
+通过 InventoryService 查询；每页最多20条，单次问答最多4次工具调用。
+
+`inventoryLookups` 是后端记录的工具结果数组，不由模型生成，包含 `sku`、`status`、
+`message`、`inventory`（标准分页对象）和 `queriedAt`。分页明细沿用 InventoryResponse。
+状态为 FOUND、NOT_FOUND、DISABLED 或 INVALID_SKU；FOUND 但分页总数为0表示没有启用仓库。
+启用商品与启用仓库间无库存记录时按0展示。页码超出范围提示重新查询，不推算全仓总量。
+模型未调用工具时结果数组为空；文字回答不能替代数据库结果，也不代表业务操作执行成功。
+此接口会产生模型 API 费用。
+
+`DELETE /api/ai/conversations/{conversationId}` 删除当前登录用户的上下文，返回204。
+不存在或属于其他用户的编号均不操作并返回204；正在处理的本用户会话返回409；未认证返回401。
+前端新建对话成功后清空会话编号与本页记录，下次POST不携带旧编号。
+
+### AI 库存操作草稿（2026-11-19 新增）
+
+聊天新增只读工具 `proposeInventoryOperations(operations)`，每轮最多接受一次批次，重复调用返回同一草稿，
+与查询工具共享每轮最多 4 次工具调用限制。每批 1–20 条，字段为 `sku`、`warehouseCode`、
+`type`（STOCK_IN / STOCK_OUT / ADJUSTMENT）、`quantity`、`reason`、`note`。
+原因未提供时模型使用“AI辅助库存操作”，备注可为空；盘点数量为最终实际库存。
+`sku` 可填写商品 SKU 或名称，`warehouseCode` 可填写仓库编码或名称。AI 可结合保留的对话上下文理解自然表达、连写数量和补充信息，不要求名称或编码原样出现在当前消息中。
+后端优先按完整编码匹配，未找到时按编码（忽略大小写）或名称包含关系匹配真实记录，名称包含关系支持双向匹配，例如“墨尔本中心仓库”可匹配“墨尔本中心仓”。每类查询最多返回 2 个候选；多项匹配时列出候选并要求选择，不接受模型生成的业务 ID。
+模型候选由 InventoryDraftService 解析真实 ID，并校验启用状态、必填字段、数量精度及长度。
+这不是库存余额预览，也不写数据库。
+
+响应新增 `inventoryDraft`，未调用工具时为 null；调用后为：
+
+```json
+{
+  "items": [{
+    "operation": {
+      "requestId": "11111111-1111-1111-1111-111111111111",
+      "type": "STOCK_IN", "productId": 1, "warehouseId": 2,
+      "quantity": 20, "reason": "采购到货", "note": null
+    },
+    "sku": "LAPTOP-001", "productName": "笔记本", "unit": "台",
+    "warehouseCode": "MEL-01", "warehouseName": "墨尔本仓"
+  }],
+  "unresolvedItems": []
+}
+```
+
+`items` 是后端解析结果，`unresolvedItems` 是校验失败说明。前端有未解决项时不加入该轮任何候选，
+可结合上下文补充信息后重新生成该批次。所有已登录角色可生成草稿，执行仍只允许 operator。
+校验分别指出商品或仓库未找到、存在多项匹配、已停用，不自动创建或启用记录。草稿展示匹配后的真实名称和编码，供用户人工核对。
+存在未解决项时，`reply` 由后端使用校验结果生成，明确本轮未加入列表、未执行，并只要求补充缺失信息或选择对应记录，无需重复完整指令。
+示例仅作格式参考，不保证示例编码存在；页面使用括号占位符提示填写实际商品和仓库信息。
+前端加入待确认列表时生成自己的稳定 requestId，最多组合 100 条；原始模型文本不会被解析为执行请求。
+编辑仅限提交前，任何修改使预览失效；预览调用现有 `POST /api/inventory/operations/preview`。
+预览通过并由用户点击确认后，调用现有 `POST /api/inventory/operations/batch`，后端重新校验、
+以 JWT 确定操作人，并在同一事务中写入库存和流水。AI 没有执行工具，发送“确认”不触发写操作。
+执行失败保留内容和 requestId，只能原批次重试或核对流水后放弃草稿；成功后清空，防止重复提交。
+不新增表或执行接口，不支持 AI 修改商品/仓库或历史流水。
+
+### AI 商品关键词查询与近似结果（2026-11-19）
+
+新增只读工具 `searchInventory(keyword, warehouseReference, lowStock, page)`：
+
+- `keyword`：商品名称、SKU 片段或最多 3 个空格分隔关键词，全部匹配；可空以列出当前仓库商品。
+- `warehouseReference`：仓库名称或编码，可空以查全部启用仓库；名称使用既有双向包含匹配，每次最多 2 个候选。
+- `lowStock`：boolean，true 只查低库存；`page` 从 0 开始，每页固定 20 条。
+
+关键词使用 NFKC、英文小写和“英寸 → 寸”归一，数据库去除常见空格后匹配；SQL 使用参数化的字面片段查询，
+百分号与下划线不会作为通配符。未命中全部关键词时，自动按关键词内相邻两字符片段匹配商品名称或 SKU，
+至少命中一半片段以减少偶然关联，并按命中片段数量降序、SKU 和仓库编码排序，仍保留仓库、低库存和分页条件。近似候选不是精确命中，需人工核对规格。
+这不是任意语义检索，不保证所有同义词或错别字均有结果；不将整个商品目录送入模型。
+
+聊天响应新增 `inventorySearches` 数组，由后端记录本轮工具返回的数据，包含：
+`keyword`、`warehouseReference`、`status`、`message`、`inventory`（标准 InventoryResponse 分页）、
+`warehouseCandidates`（最多 2 个 `code/name/enabled` 候选）和 `queriedAt`。无调用时为空数组。
+状态包括 FOUND、APPROXIMATE_MATCH、NO_MATCH、WAREHOUSE_NOT_FOUND、AMBIGUOUS_WAREHOUSE、WAREHOUSE_DISABLED、INVALID_QUERY。
+关键词或仓库输入最多 100 个字符；负页码沿用参数错误处理。未找到、停用或歧义仓库不执行库存明细查询。
+每轮仍与其他工具共享最多 4 次调用限制。
+
+前端统一展示真实查询表格，APPROXIMATE_MATCH 显示近似标记，保留原问题和后端说明，不能把近似结果声称为符合原条件。
+启用商品/仓库之间无库存记录按 0 展示，NO_MATCH 不表示零库存。搜索结果可用于用户选定后的操作草稿，
+只有查询不写入库存；近似候选不能由 AI 自动选定执行。

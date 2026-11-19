@@ -11,6 +11,14 @@ describe('admin route access', () => {
     expect(router.currentRoute.value.name).toBe('login')
   })
 
+  it('requires login for AI Chat and allows viewers', async () => {
+    await router.push('/ai')
+    expect(router.currentRoute.value.name).toBe('login')
+    useAuthStore().setSession('token', { id: '7', roles: ['viewer'] })
+    await router.push('/ai')
+    expect(router.currentRoute.value.name).toBe('ai-chat')
+  })
+
   it('redirects viewers and operators to home', async () => {
     for (const role of ['viewer', 'operator']) {
       useAuthStore().setSession('token', { id: '7', roles: [role] })

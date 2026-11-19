@@ -34,6 +34,85 @@ public class InventoryService {
     }
 
     @Transactional(readOnly = true)
+    public InventorySearchResult searchInventory(String keyword, String warehouseReference, boolean lowStock, int page) {
+        PageRequest pageable = pageRequest(page, 20, Sort.unsorted());
+        String query = keyword == null ? "" : keyword.trim();
+        String reference = warehouseReference == null ? "" : warehouseReference.trim();
+        var empty = new PageResponse<InventoryResponse>(List.of(), page, 20, 0, 0);
+        if (query.length() > 100 || reference.length() > 100) {
+            return new InventorySearchResult(query, reference, "INVALID_QUERY", "关键词和仓库名称最多100个字符", empty, List.of(), Instant.now());
+        }
+        // Literal terms: do not turn user '%' or '_' into SQL wildcards.
+        String normalized = java.text.Normalizer.normalize(query, java.text.Normalizer.Form.NFKC)
+                .toLowerCase(Locale.ROOT).replace("英寸", "寸").trim();
+        String[] terms = normalized.isBlank() ? new String[0] : normalized.split("\\s+");
+        if (terms.length > 3) {
+            return new InventorySearchResult(query, reference, "INVALID_QUERY", "请提取最多3个商品关键词，例如27寸 显示器", empty, List.of(), Instant.now());
+        }
+        Long warehouseId = null;
+        if (!reference.isBlank()) {
+            var exact = warehouses.findByCode(reference);
+            var matches = exact.isPresent() ? List.of(exact.get())
+                    : warehouses.findDraftMatches(reference, PageRequest.of(0, 2));
+            var choices = matches.stream().map(w -> new InventorySearchResult.WarehouseChoice(w.getCode(), w.getName(), w.isEnabled())).toList();
+            if (matches.isEmpty()) {
+                return new InventorySearchResult(query, reference, "WAREHOUSE_NOT_FOUND", "未找到该仓库，请补充名称或编码；未扩大到其他仓库查询", empty, choices, Instant.now());
+            }
+            if (matches.size() > 1) {
+                return new InventorySearchResult(query, reference, "AMBIGUOUS_WAREHOUSE", "匹配到多个仓库，请选择编码；当前最多列出2个候选，可能还有其他匹配", empty, choices, Instant.now());
+            }
+            if (!matches.getFirst().isEnabled()) {
+                return new InventorySearchResult(query, reference, "WAREHOUSE_DISABLED", "该仓库已停用，不在当前库存查询范围内", empty, choices, Instant.now());
+            }
+            warehouseId = matches.getFirst().getId();
+        }
+        var result = PageResponse.from(inventory.searchForAi(terms.length > 0 ? terms[0] : "",
+                terms.length > 1 ? terms[1] : "", terms.length > 2 ? terms[2] : "", warehouseId, lowStock, pageable), InventoryResponse::from);
+        if (result.totalElements() == 0 && !normalized.isBlank()) {
+            // Approximation belongs in retrieval, rather than an ever-growing model prompt.
+            var fragments = new LinkedHashSet<String>();
+            for (String term : terms) {
+                int[] letters = term.replaceAll("[^\\p{L}\\p{N}]", "").codePoints().toArray();
+                for (int i = 0; i + 1 < letters.length; i++) fragments.add(new String(letters, i, 2));
+            }
+            if (!fragments.isEmpty()) {
+                var nearby = PageResponse.from(inventory.searchNearForAi(String.join("|", fragments), warehouseId, lowStock, pageable), InventoryResponse::from);
+                if (nearby.totalElements() > 0) {
+                    return new InventorySearchResult(query, reference, "APPROXIMATE_MATCH",
+                            nearby.content().isEmpty() ? "近似结果页码超出范围，请查询较小页码" :
+                            "未命中全部关键词，以下是按商品名称或SKU相似片段找到的近似结果；已保留仓库和低库存筛选。请核对名称、规格和SKU，不代表完全符合原条件。每页最多20条。",
+                            nearby, List.of(), Instant.now());
+                }
+            }
+        }
+        String message = result.totalElements() == 0 ? "未找到符合条件的启用商品/仓库组合，不代表库存为0；可换更宽的关键词查询" :
+                result.content().isEmpty() ? "页码超出范围，请查询较小页码" :
+                "按商品关键词和仓库查询实时库存；无库存记录按0展示。每页最多20条，不推算未取回结果或全仓合计。";
+        return new InventorySearchResult(query, reference, result.totalElements() == 0 ? "NO_MATCH" : "FOUND", message, result, List.of(), Instant.now());
+    }
+
+    @Transactional(readOnly = true)
+    public SkuInventoryResult lookupSku(String sku, int page) {
+        if (sku == null || sku.isBlank() || sku.trim().length() > 64) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请提供不超过 64 个字符的完整 SKU");
+        }
+        PageRequest pageable = pageRequest(page, 20, Sort.unsorted());
+        String exactSku = sku.trim();
+        Product product = products.findBySku(exactSku).orElse(null);
+        String status = product == null ? "NOT_FOUND" : !product.isEnabled() ? "DISABLED" : "FOUND";
+        if (!status.equals("FOUND")) {
+            return new SkuInventoryResult(exactSku, status,
+                    product == null ? "未找到该 SKU，请检查大小写和完整编码" : "商品已停用，不在当前库存查询范围内",
+                    new PageResponse<>(List.of(), page, 20, 0, 0), Instant.now());
+        }
+        var result = PageResponse.from(inventory.searchByExactSku(exactSku, pageable), InventoryResponse::from);
+        String message = result.totalElements() == 0 ? "商品存在，但没有启用仓库" :
+                result.content().isEmpty() ? "页码超出范围，请查询较小的页码" :
+                "按启用仓库列出实时库存；无库存记录按 0 展示。分页结果不能作为全部仓库合计。";
+        return new SkuInventoryResult(exactSku, "FOUND", message, result, Instant.now());
+    }
+
+    @Transactional(readOnly = true)
     public PageResponse<InventoryResponse> list(String keyword, Long warehouseId, Boolean lowStock,
                                                  int page, int size) {
         PageRequest pageable = pageRequest(page, size, Sort.unsorted());

@@ -7,6 +7,14 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface WarehouseRepository extends JpaRepository<Warehouse, Long> {
+    @Query("""
+            select w from Warehouse w where lower(w.code) = lower(:reference)
+              or locate(lower(:reference), lower(w.name)) > 0
+              or locate(lower(w.name), lower(:reference)) > 0
+            order by w.id
+            """)
+    java.util.List<Warehouse> findDraftMatches(@Param("reference") String reference, Pageable pageable);
+    java.util.Optional<Warehouse> findByCode(String code);
     boolean existsByCode(String code);
     boolean existsByCodeAndIdNot(String code, Long id);
 

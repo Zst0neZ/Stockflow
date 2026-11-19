@@ -7,10 +7,17 @@ import AdminDashboardView from '@/views/AdminDashboardView.vue'
 import ProductManagementView from '@/views/ProductManagementView.vue'
 import InventoryManagementView from '@/views/InventoryManagementView.vue'
 import WarehouseManagementView from '@/views/WarehouseManagementView.vue'
+import AiChatView from '@/views/AiChatView.vue'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
+    {
+      path: '/ai',
+      name: 'ai-chat',
+      component: AiChatView,
+      meta: { requiresAuth: true },
+    },
     {
       path: '/',
       redirect: '/home',

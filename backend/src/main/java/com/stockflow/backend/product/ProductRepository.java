@@ -10,6 +10,14 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
 public interface ProductRepository extends JpaRepository<Product, Long> {
+    @Query("""
+            select p from Product p where lower(p.sku) = lower(:reference)
+              or locate(lower(:reference), lower(p.name)) > 0
+              or locate(lower(p.name), lower(:reference)) > 0
+            order by p.id
+            """)
+    java.util.List<Product> findDraftMatches(@Param("reference") String reference, Pageable pageable);
+    Optional<Product> findBySku(String sku);
     boolean existsBySku(String sku);
     boolean existsBySkuAndIdNot(String sku, Long id);
 

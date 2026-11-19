@@ -45,6 +45,7 @@ function logout() {
           仓库管理
         </RouterLink>
         <button class="btn btn-outline-danger mb-2" @click="logout">退出登录</button>
+        <RouterLink to="/ai" class="btn btn-outline-primary ms-2 mb-2">AI Chat</RouterLink>
       </div>
     </section>
   </main>

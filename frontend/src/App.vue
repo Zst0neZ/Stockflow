@@ -20,6 +20,7 @@ const auth = useAuthStore()
         <RouterLink v-if="auth.isLoggedIn" to="/products" class="nav-link">商品管理</RouterLink>
         <RouterLink v-if="auth.isLoggedIn" to="/warehouses" class="nav-link">仓库管理</RouterLink>
         <RouterLink v-if="auth.isLoggedIn" to="/inventory" class="nav-link">库存管理</RouterLink>
+        <RouterLink v-if="auth.isLoggedIn" to="/ai" class="nav-link">AI Chat</RouterLink>
         <RouterLink v-if="auth.isAdmin" to="/admin" class="nav-link">用户管理</RouterLink>
         <RouterLink v-if="!auth.isLoggedIn" to="/login" class="nav-link">登录</RouterLink>
         <RouterLink v-if="!auth.isLoggedIn" to="/register" class="nav-link">注册</RouterLink>
