@@ -80,6 +80,23 @@ class SecurityRoleAuthorizationTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"viewer,403", "operator,403", "admin,200", "admin|operator,200"})
+    void onlyAdminCanImportOrDirectlySearchKnowledge(String roles, int expected) throws Exception {
+        String token = issueToken(List.of(roles.split("\\|")), Instant.now().plusSeconds(900));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/knowledge/reindex")
+                .header("Authorization", "Bearer " + token)).andExpect(status().is(expected));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/knowledge/search")
+                .header("Authorization", "Bearer " + token).contentType("application/json")
+                .content("{\"query\":\"盘点怎么填\"}")).andExpect(status().is(expected));
+    }
+
+    @org.junit.jupiter.api.Test
+    void anonymousCannotImportKnowledge() throws Exception {
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/knowledge/reindex"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"admin", "operator"})
     void missingTokenReturns401(String endpoint) throws Exception {
         mvc.perform(get("/api/role-check/" + endpoint))
@@ -143,8 +160,16 @@ class SecurityRoleAuthorizationTest {
     @Configuration
     @EnableWebMvc
     @EnableWebSecurity
-    @Import({SecurityConfig.class, JwtConfig.class, UserTokenValidator.class})
+    @Import({SecurityConfig.class, JwtConfig.class, UserTokenValidator.class,
+            com.stockflow.backend.knowledge.KnowledgeController.class})
     static class TestConfig {
+        @Bean
+        com.stockflow.backend.knowledge.KnowledgeService knowledgeService() {
+            var service = mock(com.stockflow.backend.knowledge.KnowledgeService.class);
+            when(service.reindex(false)).thenReturn(new com.stockflow.backend.knowledge.KnowledgeService.IndexResult("INDEXED", 66, "test"));
+            when(service.search("盘点怎么填")).thenReturn(new com.stockflow.backend.knowledge.KnowledgeService.SearchResult("NO_MATCH", "未找到", List.of()));
+            return service;
+        }
         @Bean
         UserRepository userRepository() {
             UserRepository repository = mock(UserRepository.class);

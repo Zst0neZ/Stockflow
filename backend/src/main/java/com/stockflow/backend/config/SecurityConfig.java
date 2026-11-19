@@ -66,6 +66,7 @@ public class SecurityConfig {
                                 "/actuator/**"
                         ).permitAll()
                         .requestMatchers("/api/users", "/api/users/**").hasRole("admin")
+                        .requestMatchers("/api/knowledge", "/api/knowledge/**").hasRole("admin")
                         .requestMatchers(HttpMethod.POST, "/api/products", "/api/warehouses",
                                 "/api/inventory/transactions", "/api/inventory/operations/batch").hasRole("operator")
                         .requestMatchers(HttpMethod.PUT, "/api/products/**", "/api/warehouses/**").hasRole("operator")

@@ -6,7 +6,7 @@ StockFlow 是一个正在开发的库存管理系统。当前已实现用户注�
 
 ## 1. 文档入口与维护范围
 
-目前维护以下四份文档即可：
+项目核心说明文档如下：
 
 | 文档 | 当前是否必要 | 记录内容 |
 |---|---|---|
@@ -14,6 +14,8 @@ StockFlow 是一个正在开发的库存管理系统。当前已实现用户注�
 | [docs/PRD.md](docs/PRD.md) | 保留 | 产品目标、业务范围和验收标准；不是已实现功能清单 |
 | [docs/API.md](docs/API.md) | 必要 | 当前接口、请求字段、认证、响应和错误规则 |
 | [docs/DATABASE.md](docs/DATABASE.md) | 必要 | 当前表结构、关系、约束、角色初始化和迁移规则 |
+
+业务知识助手的知识源见 [docs/knowledge/README.md](docs/knowledge/README.md)：包含库存术语、操作规则、盘点、补货、质量追溯、权限及常见问答，并区分当前实现与通用建议；另附官方资料来源和 30 道验收题。后端已接入 Ollama + pgvector 检索，首次使用需导入文档，配置见下文。
 
 现阶段不必另外建立独立的前端设计文档、权限设计文档、错误码字典、测试报告、部署手册或复杂架构文档。相关少量内容分别写在上述文档中，避免重复。出现复杂部署、独立模块或重要架构取舍时再拆分。
 
@@ -70,6 +72,33 @@ AI 配置已统一放在 `backend/src/main/resources/application.yaml`，显式�
 应要求提供SKU；过期会话返回404，需点击“新建对话”重新开始。
 每页最多 20 个启用仓库，单次问答最多 4 次工具调用，不计算未完整取回数据的全仓总量。
 本地隔离测试使用模型与数据库替身，不代表真实模型和 PostgreSQL 已完成端到端验收。
+
+### 业务知识库 RAG（2026-11-19）
+
+聊天继续使用 DeepSeek；Embedding 使用本机 Ollama 的 `bge-m3`，输出 1024 维。先启动 Ollama，执行 `ollama pull bge-m3`，再从仓库根目录启动独立向量数据库：
+
+```bash
+docker compose --profile knowledge up -d knowledge-postgres
+```
+
+知识库默认连接 `localhost:5433/stockflow_knowledge`，独立数据卷，不修改业务库。默认复用 `POSTGRES_USER` 和 `POSTGRES_PASSWORD` 的值；如设置独立凭据，Compose 和后端均需设置 `RAG_DB_USER`、`RAG_DB_PASSWORD`。这些凭据在新数据库首次初始化时生效，已有卷不会随环境变量自动改密码。
+
+后端依旧要在 IDEA 或启动终端配置环境变量，根目录 `.env` 不会自动加载。可覆盖 `OLLAMA_BASE_URL`（默认 `http://localhost:11434`）、`RAG_DB_URL`；设置 `AI_KNOWLEDGE_ENABLED=false` 可停用知识检索。不要把密钥、密码放进前端配置。使用其他 Embedding 模型前需核对维度并制定索引迁移方案；当前迁移固定为 1024 维。
+
+Maven 构建会将 `docs/knowledge/*.md` 打包进后端 classpath。首次启动后，管理员调用 `POST /api/knowledge/reindex` 导入；此接口只读固定打包文档，不接收用户任意文件路径。按规则小节切分，仅导入 `rag_ingest: true` 的 8 份业务文件（当前 66 条），排除目录、验收题和来源记录。导入会调用本地 Ollama；同版本重复导入返回 `UNCHANGED`，不会重复追加。`?force=true` 可强制重建。内容修改后先重新构建/启动，再导入；删除或重命名文档时先在 `backend` 执行 `./mvnw clean package -DskipTests`，避免旧资源残留在构建目录。
+
+知识表由独立 Flyway 在首次知识库访问时迁移，路径 `db/knowledge`，与业务库 `db/migration` 分开。索引重建在知识库事务中完成；失败保留原索引，但新文档版本与旧索引不匹配时暂停使用旧规则。普通业务和纯库存查询不依赖知识库在启动时可用。
+
+管理员可用 `POST /api/knowledge/search`、正文 `{"query":"账面100，实盘97，盘点填多少？"}` 单独检查召回。普通登录用户通过原 AI Chat 使用 `searchBusinessKnowledge` 工具；业务规则回答要求本轮检索，返回文本追加实际检索来源。每次最多返回 4 个片段，相似度阈值 0.45 是初始配置，需用题集校准。没有命中或服务不可用时明确提示依据不足。是否发起工具调用和回答措辞仍需真实聊天验收。
+
+离线回归（不调用 Ollama/DeepSeek，不连接业务数据库）：
+
+```bash
+cd backend
+./mvnw -Dtest=KnowledgeDocumentLoaderTest,KnowledgeServiceTest,AiServiceTest,AiConfigurationTest,AiControllerTest,SecurityRoleAuthorizationTest test
+```
+
+可选真实本地集成测试：设置 `RAG_INTEGRATION=true`、`RAG_TEST_USER`、`RAG_TEST_PASSWORD` 后运行 `./mvnw -Dtest=KnowledgeIntegrationTest test`。此测试会向 `localhost:5433/stockflow_knowledge` 导入或更新索引，仅调用本地 Ollama，不调用付费聊天模型；不要将该端口指向业务库。
 
 ### Redis 用户 AI 调用限额（2026-11-19）
 

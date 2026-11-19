@@ -5,6 +5,14 @@ spring:
   ai:
     model:
       chat: deepseek
+      embedding: ollama
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      embedding:
+        model: ${OLLAMA_EMBEDDING_MODEL:bge-m3}
+        truncate: false
+      init:
+        pull-model-strategy: never
     deepseek:
       api-key: ${DEEPSEEK_API_KEY}
       base-url: https://api.deepseek.com
@@ -49,6 +57,14 @@ jwt:
   secret: ${JWT_SECRET}
 
 stockflow:
+  knowledge:
+    enabled: ${AI_KNOWLEDGE_ENABLED:true}
+    jdbc-url: ${RAG_DB_URL:jdbc:postgresql://localhost:5433/stockflow_knowledge?connectTimeout=5&socketTimeout=120}
+    username: ${RAG_DB_USER:${POSTGRES_USER}}
+    password: ${RAG_DB_PASSWORD:${POSTGRES_PASSWORD}}
+    dimensions: 1024
+    top-k: 4
+    similarity-threshold: 0.45
   ai:
     rate-limit:
       enabled: ${AI_RATE_LIMIT_ENABLED:true}

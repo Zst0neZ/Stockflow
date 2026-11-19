@@ -503,3 +503,14 @@ AI 已启用且请求通过参数验证后、分配对话前检查并扣次数�
 `Retry-After: <等待秒数>`，取所有已耗尽窗口所需等待的最大值。拒绝请求不会增加任何窗口计数或延长过期时间。
 Redis 连接失败或返回无效校验结果时返回 `503`、`{"message":"AI 次数校验暂不可用，请稍后重试"}`，不调用模型。
 会话删除、普通业务读写不扣 AI 次数。额度及 Redis 配置见 README。
+
+### 业务知识导入与诊断（2026-11-19）
+
+以下两个接口均要求有效登录且包含 `admin` 角色；未登录返回 401，其他角色返回 403。普通登录用户通过已有 `/api/ai/chat` 使用知识检索工具，不直接调用管理接口。
+
+`POST /api/knowledge/reindex?force=false`：无正文，导入后端打包的业务 Markdown。成功返回 `{"status":"INDEXED","chunks":66,"revision":"<内容版本SHA-256>"}`；同版本重复调用返回 `UNCHANGED`。`force=true` 强制重建；导入失败或禁用时返回 503，正文沿用 `{"message":"..."}`。仅修改独立知识索引，不写商品、仓库、库存和流水。数据库事务保证索引替换失败时不留下部分新索引。大批量导入可能耗时，不应暴露给匿名请求。
+
+`POST /api/knowledge/search`：正文 `{"query":"盘点数量是最终数还是差额？"}`，问题必填、最多 500 字符。返回 `{"status":"FOUND","message":"...","passages":[{"source":"04-盘点与差异处理.md","ruleId":"KB-COUNT-001","content":"<规则原文>"}]}`。
+诊断状态包括 `FOUND`、`NO_MATCH`、`NOT_INDEXED`（未导入或版本过期）、`UNAVAILABLE`、`DISABLED`、`INVALID_QUERY`；诊断请求本身成功处理时为 HTTP 200，非法请求正文由 Validation 返回 400。
+
+聊天新增只读 `searchBusinessKnowledge` 工具，与其他工具共享每轮最多 4 次调用和用户聊天额度。检索只提供规则参考，实时数量仍从库存工具取得。`AiChatResponse` 字段保持原结构；`reply` 末尾追加“本轮检索资料”及实际返回的文件名、规则编号（表示本轮召回来源，不保证每个片段均支持回答中的每句话）。无有效片段时追加依据不足提示。

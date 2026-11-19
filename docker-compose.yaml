@@ -1,4 +1,22 @@
 services:
+  knowledge-postgres:
+    image: pgvector/pgvector:pg17
+    container_name: stockflow-knowledge-postgres
+    profiles: ["knowledge"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: stockflow_knowledge
+      POSTGRES_USER: ${RAG_DB_USER:-${POSTGRES_USER}}
+      POSTGRES_PASSWORD: ${RAG_DB_PASSWORD:-${POSTGRES_PASSWORD}}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - stockflow_knowledge_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d stockflow_knowledge"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
   redis:
     image: redis:7.4-alpine
     container_name: stockflow-redis
@@ -35,5 +53,6 @@ services:
       retries: 10
 
 volumes:
+  stockflow_knowledge_data:
   stockflow_postgres_data:
   stockflow_redis_data:

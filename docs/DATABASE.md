@@ -255,3 +255,14 @@ Compose 命名卷为 `stockflow_postgres_data`，挂载到 PostgreSQL 17 容器�
 花括号为 Redis Cluster hash tag，保证同一用户的两个键位于同一槽；多个后端须连接同一 Redis 数据空间并使用一致配置。
 计数不包含聊天正文、密钥或业务明细。正式库存和流水仍在 PostgreSQL；聊天上下文仍在后端内存。
 本地 Compose 使用独立数据卷与 AOF everysec；正常重启保留计数，异常崩溃可能丢失尚未刷盘的更新，不作为计费账本。
+
+## 独立业务知识向量库（2026-11-19）
+
+Compose 的 `knowledge` profile 新增 `knowledge-postgres`（pgvector PostgreSQL 17），绑定 `127.0.0.1:5433`，数据库 `stockflow_knowledge` 和卷 `stockflow_knowledge_data`；原业务数据库不改变。后端手动配置知识库连接对象，不注册第二个全局 DataSource，避免影响业务 JPA/Flyway 自动配置。
+
+独立迁移 `backend/src/main/resources/db/knowledge/V1__create_knowledge_index.sql` 只在知识库连接执行，有自己的 `flyway_schema_history`。V1 与业务库 V1 分属不同数据库/迁移路径，不冲突。
+
+- `knowledge_vectors`：UUID 主键、规则原文 `content`、来源与规则编号等 `metadata` JSON、`vector(1024)` 向量；HNSW 余弦索引。需要 vector、hstore、uuid-ossp 扩展。
+- `knowledge_index_state`：单行内容版本、片段数和导入时间。版本包含 Embedding 模型名称、维度及文档内容/更新时间；不包含聊天历史、库存或用户密码。
+
+手动导入使用独立知识库事务与事务级 advisory lock；删除旧业务索引、插入新向量、更新状态全部成功才提交。读取时匹配当前打包文档版本，旧索引不回答新版本问题。模型标签指向的实际权重改变但名称不变时，管理员应使用 `force=true` 重建；维度改变必须新增适当迁移，不能沿用 1024 维列。运行时读取文档源于打包资源，更新 Markdown 后需重新构建。
