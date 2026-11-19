@@ -1,0 +1,39 @@
+@baseUrl = http://localhost:8080
+
+### 后端健康检查（不调用模型）
+GET {{baseUrl}}/actuator/health
+
+### 首轮问答：先登录，在 HTTP Client 私有环境中设置 token 为登录返回的凭证
+# 需要启用 ai profile；此请求会调用真实模型并产生费用。
+POST {{baseUrl}}/api/ai/chat
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "message": "查询 SKU DEMO-LAPTOP-14 的库存。"
+}
+
+> {% if (response.status === 200) client.global.set("aiConversationId", response.body.conversationId); %}
+
+### 连续追问：先执行上面的首轮请求
+POST {{baseUrl}}/api/ai/chat
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "message": "哪些仓库低库存？",
+  "conversationId": "{{aiConversationId}}"
+}
+
+### 删除当前对话上下文
+DELETE {{baseUrl}}/api/ai/conversations/{{aiConversationId}}
+Authorization: Bearer {{token}}
+
+### 空消息应返回 400，不调用模型
+POST {{baseUrl}}/api/ai/chat
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "message": "   "
+}
