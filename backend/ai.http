@@ -4,7 +4,7 @@
 GET {{baseUrl}}/actuator/health
 
 ### 首轮问答：先登录，在 HTTP Client 私有环境中设置 token 为登录返回的凭证
-# 需要启用 ai profile；此请求会调用真实模型并产生费用。
+# 后端默认启用 AI，需要配置 DEEPSEEK_API_KEY；此请求会调用真实模型并产生费用。
 POST {{baseUrl}}/api/ai/chat
 Authorization: Bearer {{token}}
 Content-Type: application/json

@@ -23,8 +23,6 @@ const previewOperations = ref([])
 const reviewing = ref(false)
 const canWrite = computed(() => auth.isOperator)
 const selectedProduct = computed(() => products.value.find((item) => String(item.id) === String(operation.productId)))
-const selectedWarehouse = computed(() => warehouses.value.find((item) => String(item.id) === String(operation.warehouseId)))
-const operationLabel = computed(() => ({ STOCK_IN: '入库', STOCK_OUT: '出库', ADJUSTMENT: '盘点调整' })[operation.type])
 
 function content(result, label) {
   if (Array.isArray(result)) return result

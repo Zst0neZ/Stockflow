@@ -50,15 +50,15 @@ AI 聊天不执行写操作；用户在页面预览并点击确认后，复用�
 库存追问需重新查询，工具只接受当前保留的用户消息中出现的SKU，不能使用模型自己编造的SKU。
 库存查询结果另以数据库表格展示，方便核对；工具结果明细不会存入跨轮历史。
 
-默认关闭 AI，未配置密钥时原有业务仍可启动。启用方法：在 IDEA 的
-`BackendApplication` 运行配置中设置 Active profiles 为 `ai`（或环境变量
-`SPRING_PROFILES_ACTIVE=ai`），并新增 `DEEPSEEK_API_KEY` 环境变量，再重启后端。
+后端启动时默认启用 AI，无需设置 Active profiles 或 `SPRING_PROFILES_ACTIVE=ai`。
+启动前必须在 IDEA 的 `BackendApplication` 运行配置或启动终端中设置 `DEEPSEEK_API_KEY`；
+原有配置中的 `SPRING_PROFILES_ACTIVE=ai` 可以移除。
 不要把真实密钥写入配置文件；根目录 `.env` 不会被 Spring Boot 自动加载。
 
-`application-ai.yaml` 显式选择 `deepseek-flash`，关闭思考模式、限制输出为 1024 token，
+AI 配置已统一放在 `backend/src/main/resources/application.yaml`，显式选择 `deepseek-flash`，关闭思考模式、限制输出为 1024 token，
 最多尝试 2 次。模型属性使用 `spring.ai.deepseek.chat.model`，不是 `chat.options.model`。
 请求需要登录 Token，示例见 `backend/ai.http`；发起真实聊天会产生 API 用量费用。
-模型服务不可用时返回 502，AI 未启用时返回 503，错误格式仍为 `{"message":"..."}`。
+模型服务不可用时返回 502，Redis 次数校验不可用时返回 503，错误格式仍为 `{"message":"..."}`。
 
 无数据库、无真实 API 调用的 AI 测试：在 `backend` 目录运行
 `./mvnw -Dtest=AiConversationStoreTest,AiServiceTest,AiControllerTest,AiConfigurationTest,InventorySkuLookupTest,InventoryDraftServiceTest,InventorySearchTest test`。
@@ -70,6 +70,42 @@ AI 聊天不执行写操作；用户在页面预览并点击确认后，复用�
 应要求提供SKU；过期会话返回404，需点击“新建对话”重新开始。
 每页最多 20 个启用仓库，单次问答最多 4 次工具调用，不计算未完整取回数据的全仓总量。
 本地隔离测试使用模型与数据库替身，不代表真实模型和 PostgreSQL 已完成端到端验收。
+
+### Redis 用户 AI 调用限额（2026-11-19）
+
+`docker compose up -d` 同时启动 PostgreSQL 和 Redis；只启动 Redis 可运行 `docker compose up -d redis`。
+Redis 本地端口仅绑定 `127.0.0.1:6379`，使用独立数据卷与 AOF（每秒刷盘），正常重启保留计数。
+不要用 `down -v` 清除数据卷；异常断电仍可能丢失最后约一秒尚未刷盘的更新，限额不是计费账本。
+
+默认每个登录用户每 60 秒最多 10 次、每 24 小时最多 100 次 AI 聊天尝试。
+两个固定窗口分别从首次获准请求开始，自动过期，不按自然分钟或零点重置；窗口边界可能出现短时间突发。
+通过参数验证且 AI 已启用后，在分配对话和调用模型前扣次数；无效/忙碌会话或模型失败仍计数，不退款，手动重试另计。
+未登录、参数校验失败、AI 未启用不扣；超限请求不增加任何窗口计数，也不延长窗口。
+同一聊天中的工具往返和供应商重试不另计，因此该限额不是模型 API 次数、token 或费用上限。
+
+超限返回 `429`、中文 `message` 和秒数 `Retry-After`，前端沿用现有错误提示。
+Redis 不可用时 AI 返回 `503`，不调用模型；其他业务接口不依赖该限流检查，整体健康接口会反映 Redis 状态。
+用户标识只取已验证 JWT 的 subject；多个后端连接相同 Redis 即共享计数，Lua 保证同时校验与更新的原子性。
+
+后端环境变量（IDEA 运行配置或启动进程环境，根 `.env` 不会由 Spring Boot 自动加载）：
+
+| 变量 | 默认值 | 用途 |
+|---|---|---|
+| `REDIS_HOST` | `localhost` | Redis 地址 |
+| `REDIS_PORT` | `6379` | Redis 端口 |
+| `REDIS_PASSWORD` | 空 | Redis 密码，生产须在服务端和客户端同时配置认证 |
+| `AI_RATE_LIMIT_MINUTE_LIMIT` | `10` | 每 60 秒次数，必须大于 0 |
+| `AI_RATE_LIMIT_DAILY_LIMIT` | `100` | 每 24 小时次数，必须大于 0 |
+| `AI_RATE_LIMIT_ENABLED` | `true` | 服务端显式关闭限流，仅用于受控开发或测试 |
+
+本次 Redis 只保存限流计数，AI 对话和前端草稿没有迁移至 Redis；多 Pod 的对话共享仍需单独实现。
+本地 Redis 无密码且只开放回环端口；部署时使用私有网络、认证及独立环境的数据空间，不能直接照搬公开到公网。
+
+无 Redis 单元验证：`cd backend` 后运行
+`./mvnw -Dtest=AiRateLimiterTest,AiServiceTest,AiControllerTest,AiConfigurationTest,GlobalExceptionHandlerTest test`。
+真实 Redis 验证（不调用模型、不操作业务库）：
+`STOCKFLOW_TEST_REDIS=true ./mvnw -Dtest=AiRateLimiterRedisIntegrationTest test`。
+后者默认连接本机 6379，使用唯一负数测试用户的临时键并只清理自己的键，不能连接生产 Redis。
 
 ### AI 商品关键词查询与近似候选（2026-11-19）
 
@@ -112,6 +148,7 @@ POSTGRES_DB=stockflow
 POSTGRES_USER=stockflow
 POSTGRES_PASSWORD=replace_with_local_password
 JWT_SECRET=replace_with_base64_encoded_random_key
+DEEPSEEK_API_KEY=replace_with_your_deepseek_api_key
 ```
 
 用下列命令生成 JWT 密钥，再手动把结果填写到本地配置中：
@@ -122,7 +159,7 @@ openssl rand -base64 32
 
 `.env` 已由 Git 忽略。不要在文档、请求示例或提交中记录真实密码、签名密钥或有效 Token。
 
-Compose 会读取根目录 `.env` 进行变量替换，但 Spring Boot 不会因此自动获得环境变量。在 IDEA 的后端运行配置中设置上述四个变量，或在启动后端的终端加载本地 `.env`。
+Compose 会读取根目录 `.env` 进行变量替换，但 Spring Boot 不会因此自动获得环境变量。在 IDEA 的后端运行配置中设置上述变量，或在启动后端的终端加载本地 `.env`。
 
 前端使用 `frontend/.env`：
 
@@ -142,7 +179,7 @@ docker compose up -d
 docker compose ps
 ```
 
-当前 Compose 只启动 PostgreSQL，不会启动前后端。
+当前 Compose 启动 PostgreSQL 和 Redis，不会启动前后端。
 
 ### 3.3 启动后端
 

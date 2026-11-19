@@ -106,6 +106,17 @@ class AiControllerTest {
     }
 
     @Test
+    void quotaExceededReturns429WithRetryAfter() throws Exception {
+        when(service.chat(7L, null, "你好")).thenThrow(new AiRateLimiter.LimitExceeded(10, 100, 45));
+        mvc.perform(post("/api/ai/chat").with(jwt().jwt(token -> token.subject("7")))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"你好\",\"userId\":99}"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", "45"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("调用次数已达上限")));
+        verify(service).chat(7L, null, "你好");
+    }
+
+    @Test
     void serviceFailureUsesExistingErrorFormat() throws Exception {
         when(service.chat(7L, null, "你好")).thenThrow(new ResponseStatusException(HttpStatus.BAD_GATEWAY, "AI 服务调用失败"));
         mvc.perform(post("/api/ai/chat").with(jwt().jwt(token -> token.subject("7"))).contentType(MediaType.APPLICATION_JSON)

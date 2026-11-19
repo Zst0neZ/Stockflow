@@ -27,7 +27,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         if (message == null || message.isBlank()) {
             message = "请求处理失败";
         }
-        return ResponseEntity.status(exception.getStatusCode()).body(new ErrorResponse(message));
+        return ResponseEntity.status(exception.getStatusCode()).headers(exception.getHeaders()).body(new ErrorResponse(message));
     }
 
     @Override

@@ -18,12 +18,14 @@ public class AiService {
     private final InventoryService inventory;
     private final AiConversationStore conversations;
     private final InventoryDraftService drafts;
+    private final AiRateLimiter rateLimiter;
 
     public AiService(ObjectProvider<ChatClient.Builder> builders, InventoryService inventory, AiConversationStore conversations,
-                     InventoryDraftService drafts) {
+                     InventoryDraftService drafts, AiRateLimiter rateLimiter) {
         this.inventory = inventory;
         this.conversations = conversations;
         this.drafts = drafts;
+        this.rateLimiter = rateLimiter;
         ChatClient.Builder builder = builders.getIfAvailable();
         this.client = builder == null ? null : builder.defaultSystem("""
                 你是StockFlow库存助手，用中文简洁回答，结合对话上下文理解自然表达，不要求固定格式或重复编码。
@@ -44,8 +46,9 @@ public class AiService {
     public AiChatResponse chat(long userId, String conversationId, String message) {
         if (client == null) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                    "AI 尚未启用，请配置密钥并启用 ai profile");
+                    "AI 尚未启用，请检查模型和密钥配置");
         }
+        rateLimiter.consume(userId);
         var conversation = conversations.acquire(userId, conversationId);
         try {
             var history = conversation.history();

@@ -15,9 +15,28 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AiConfigurationTest {
     @Test
-    void aiProfileBindsToInstalledDeepSeekVersionWithoutNetworkCalls() {
+    void rateLimitConfigurationUsesDefaultsAndAllowsEnvironmentOverrides() {
         var yaml = new YamlPropertiesFactoryBean();
-        yaml.setResources(new ClassPathResource("application-ai.yaml"));
+        yaml.setResources(new ClassPathResource("application.yaml"));
+        var properties = yaml.getObject();
+        assertNotNull(properties);
+        var environment = new StandardEnvironment();
+        environment.getPropertySources().addFirst(new PropertiesPropertySource("redis-test", properties));
+        var defaults = Binder.get(environment).bind("stockflow.ai.rate-limit", Bindable.of(AiRateLimitProperties.class)).get();
+        assertTrue(defaults.isEnabled());
+        assertEquals(10, defaults.getMinuteLimit());
+        assertEquals(100, defaults.getDailyLimit());
+        properties.setProperty("AI_RATE_LIMIT_MINUTE_LIMIT", "3");
+        properties.setProperty("AI_RATE_LIMIT_DAILY_LIMIT", "7");
+        var custom = Binder.get(environment).bind("stockflow.ai.rate-limit", Bindable.of(AiRateLimitProperties.class)).get();
+        assertEquals(3, custom.getMinuteLimit());
+        assertEquals(7, custom.getDailyLimit());
+    }
+
+    @Test
+    void mainConfigurationEnablesDeepSeekWithoutAnAiProfileOrNetworkCalls() {
+        var yaml = new YamlPropertiesFactoryBean();
+        yaml.setResources(new ClassPathResource("application.yaml"));
         Properties properties = yaml.getObject();
         assertNotNull(properties);
         properties.setProperty("DEEPSEEK_API_KEY", "test-only-not-a-real-key");
@@ -30,5 +49,7 @@ class AiConfigurationTest {
         assertNotNull(bound.getThinking());
         assertEquals("DISABLED", bound.getThinking().type().toString());
         assertEquals("deepseek", environment.getProperty("spring.ai.model.chat"));
+        assertEquals("test-only-not-a-real-key", environment.getProperty("spring.ai.deepseek.api-key"));
+        assertFalse(new ClassPathResource("application-ai.yaml").exists());
     }
 }

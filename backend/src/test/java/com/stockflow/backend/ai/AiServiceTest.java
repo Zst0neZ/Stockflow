@@ -34,7 +34,7 @@ class AiServiceTest {
                 new ChatResponse(List.of(new Generation(new AssistantMessage("重新查询后仍未找到")))));
         var beans = new StaticListableBeanFactory();
         beans.addBean("builder", ChatClient.builder(model));
-        var service = new AiService(beans.getBeanProvider(ChatClient.Builder.class), inventory, new AiConversationStore(), mock(com.stockflow.backend.inventory.InventoryDraftService.class));
+        var service = new AiService(beans.getBeanProvider(ChatClient.Builder.class), inventory, new AiConversationStore(), mock(com.stockflow.backend.inventory.InventoryDraftService.class), mock(AiRateLimiter.class));
         var first = service.chat(7L, null, "查询SKU-1库存");
         var followUp = service.chat(7L, first.conversationId(), "再查一次");
         assertEquals(first.conversationId(), followUp.conversationId());
@@ -63,7 +63,7 @@ class AiServiceTest {
         var beans = new StaticListableBeanFactory();
         beans.addBean("builder", ChatClient.builder(model));
         var store = new AiConversationStore();
-        var service = new AiService(beans.getBeanProvider(ChatClient.Builder.class), inventory, store, mock(com.stockflow.backend.inventory.InventoryDraftService.class));
+        var service = new AiService(beans.getBeanProvider(ChatClient.Builder.class), inventory, store, mock(com.stockflow.backend.inventory.InventoryDraftService.class), mock(AiRateLimiter.class));
         var first = service.chat(7L, null, "给个示例");
         assertThrows(ResponseStatusException.class, () -> service.chat(7L, first.conversationId(), "失败的问题"));
         var result = service.chat(7L, first.conversationId(), "查询该商品");
@@ -112,7 +112,7 @@ class AiServiceTest {
                 new ChatResponse(List.of(new Generation(new AssistantMessage("未找到 SKU-1，请检查编码。")))));
         var beans = new StaticListableBeanFactory();
         beans.addBean("builder", ChatClient.builder(model));
-        var service = new AiService(beans.getBeanProvider(ChatClient.Builder.class), inventory, new AiConversationStore(), mock(com.stockflow.backend.inventory.InventoryDraftService.class));
+        var service = new AiService(beans.getBeanProvider(ChatClient.Builder.class), inventory, new AiConversationStore(), mock(com.stockflow.backend.inventory.InventoryDraftService.class), mock(AiRateLimiter.class));
         var result = service.chat(1L, null, "查询 SKU-1 的库存");
         assertEquals(List.of(lookup), result.inventoryLookups());
         assertTrue(result.reply().contains("未找到"));
@@ -137,7 +137,7 @@ class AiServiceTest {
                 new ChatResponse(List.of(new Generation(new AssistantMessage("已成功入库20台。")))));
         var beans = new StaticListableBeanFactory();
         beans.addBean("builder", ChatClient.builder(model));
-        var service = new AiService(beans.getBeanProvider(ChatClient.Builder.class), inventory, new AiConversationStore(), drafts);
+        var service = new AiService(beans.getBeanProvider(ChatClient.Builder.class), inventory, new AiConversationStore(), drafts, mock(AiRateLimiter.class));
         var result = service.chat(7L, null, "SKU-1 MEL-01入库20台");
         assertEquals(draft, result.inventoryDraft());
         assertTrue(result.reply().contains("未执行库存操作"));
@@ -167,7 +167,7 @@ class AiServiceTest {
                 new ChatResponse(List.of(new Generation(new AssistantMessage("新建议已生成，请删除旧草稿后核对")))));
         var beans = new StaticListableBeanFactory();
         beans.addBean("builder", ChatClient.builder(model));
-        var service = new AiService(beans.getBeanProvider(ChatClient.Builder.class), inventory, new AiConversationStore(), drafts);
+        var service = new AiService(beans.getBeanProvider(ChatClient.Builder.class), inventory, new AiConversationStore(), drafts, mock(AiRateLimiter.class));
         var first = service.chat(7L, null, "给墨尔本中心仓库入库DEMO-KEYBOARD20个原因是采购到货");
         service.chat(7L, first.conversationId(), "改成30个");
         var batches = org.mockito.ArgumentCaptor.<List<com.stockflow.backend.inventory.InventoryDraftService.Candidate>>captor();
@@ -196,7 +196,7 @@ class AiServiceTest {
         var beans = new StaticListableBeanFactory();
         beans.addBean("builder", ChatClient.builder(model));
         var service = new AiService(beans.getBeanProvider(ChatClient.Builder.class), inventory, new AiConversationStore(),
-                mock(com.stockflow.backend.inventory.InventoryDraftService.class));
+                mock(com.stockflow.backend.inventory.InventoryDraftService.class), mock(AiRateLimiter.class));
         var first = service.chat(7L, null, "墨尔本中心仓库，都有什么27寸显示器");
         assertEquals(List.of(result), first.inventorySearches());
         assertTrue(first.inventoryLookups().isEmpty());
@@ -207,11 +207,29 @@ class AiServiceTest {
         verifyNoMoreInteractions(inventory);
     }
 
+    @Test
+    void quotaIsCheckedBeforeAllocatingConversationOrCallingModel() {
+        ChatModel model = mock(ChatModel.class);
+        when(model.getOptions()).thenReturn(org.springframework.ai.model.tool.ToolCallingChatOptions.builder().build());
+        var beans = new StaticListableBeanFactory();
+        beans.addBean("builder", ChatClient.builder(model));
+        var limiter = mock(AiRateLimiter.class);
+        var conversations = mock(AiConversationStore.class);
+        doThrow(new AiRateLimiter.LimitExceeded(10, 100, 30)).when(limiter).consume(7L);
+        var service = new AiService(beans.getBeanProvider(ChatClient.Builder.class), mock(com.stockflow.backend.inventory.InventoryService.class),
+                conversations, mock(com.stockflow.backend.inventory.InventoryDraftService.class), limiter);
+        var exception = assertThrows(ResponseStatusException.class, () -> service.chat(7L, null, "查询库存"));
+        assertEquals(429, exception.getStatusCode().value());
+        verify(limiter).consume(7L);
+        verifyNoInteractions(conversations);
+        verify(model, never()).call(any(Prompt.class));
+    }
+
     private AiService service(ChatModel model) {
         when(model.getOptions()).thenReturn(org.springframework.ai.model.tool.ToolCallingChatOptions.builder().build());
         var beans = new StaticListableBeanFactory();
         beans.addBean("builder", ChatClient.builder(model));
-        return new AiService(beans.getBeanProvider(ChatClient.Builder.class), mock(com.stockflow.backend.inventory.InventoryService.class), new AiConversationStore(), mock(com.stockflow.backend.inventory.InventoryDraftService.class));
+        return new AiService(beans.getBeanProvider(ChatClient.Builder.class), mock(com.stockflow.backend.inventory.InventoryService.class), new AiConversationStore(), mock(com.stockflow.backend.inventory.InventoryDraftService.class), mock(AiRateLimiter.class));
     }
 
     @Test
@@ -249,7 +267,7 @@ class AiServiceTest {
     @Test
     void disabledAiReturnsServiceUnavailable() {
         var beans = new StaticListableBeanFactory();
-        var service = new AiService(beans.getBeanProvider(ChatClient.Builder.class), mock(com.stockflow.backend.inventory.InventoryService.class), new AiConversationStore(), mock(com.stockflow.backend.inventory.InventoryDraftService.class));
+        var service = new AiService(beans.getBeanProvider(ChatClient.Builder.class), mock(com.stockflow.backend.inventory.InventoryService.class), new AiConversationStore(), mock(com.stockflow.backend.inventory.InventoryDraftService.class), mock(AiRateLimiter.class));
         var exception = assertThrows(ResponseStatusException.class, () -> service.chat(1L, null, "你好"));
         assertEquals(503, exception.getStatusCode().value());
     }

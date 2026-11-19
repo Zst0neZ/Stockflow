@@ -17,7 +17,7 @@
 - `backend/src/test/java/`：JUnit 测试和 Spring 集成测试。
 - `frontend/`：Vue 3、JavaScript、Vite、Vue Router、Pinia、Bootstrap；Node 版本以 `package.json` 的 `engines` 为准，依赖安装使用 `npm ci`。
 - `frontend/src/api/`：请求封装与业务 API；`stores/`：状态；`router/`：路由与守卫；`views/`：页面；`__tests__/`：Vitest 测试。
-- `docker-compose.yaml`：仅启动 PostgreSQL 17，不包含前后端服务。
+- `docker-compose.yaml`：启动 PostgreSQL 17 和仅绑定回环端口的 Redis，不包含前后端服务。
 
 ## 实现约定
 
@@ -38,7 +38,7 @@
 
 - 数据库结构变更新增唯一递增版本的 Flyway 迁移；不要随意改写已应用迁移，或通过清库、重建卷解决迁移冲突。
 - `.env`、数据库密码、JWT 密钥、有效 Token 不得写入源码、日志、文档或提交；示例使用占位值。`VITE_` 变量会暴露给浏览器，不能保存秘密。
-- `docker compose up -d` 启动数据库；`docker compose down` 停止并保留数据。不要在普通开发或测试中使用 `down -v`。
+- `docker compose up -d` 启动 PostgreSQL 和 Redis；`docker compose down` 停止并保留数据。不要在普通开发或测试中使用 `down -v`。
 - 不自动导入 `docs/stockflow_demo_data.sql`、修改真实业务数据或提升账号权限；这些操作需有对应任务授权。
 
 ## 验证命令

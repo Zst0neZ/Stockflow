@@ -246,3 +246,12 @@ Compose 命名卷为 `stockflow_postgres_data`，挂载到 PostgreSQL 17 容器�
 - 同名账号并发注册的数据库冲突到业务响应的转换。
 
 这些是待办，不是当前表或接口已支持的行为；新增实现后再同步更新本文及 API 文档。
+
+## Redis AI 限额计数（2026-11-19）
+
+不新增 PostgreSQL 表或 Flyway 迁移。Redis 仅保存 AI 调用次数：
+`stockflow:ai:quota:{用户ID}:minute`（60秒窗口）、`stockflow:ai:quota:{用户ID}:day`（24小时窗口）。
+值为整数计数，TTL 从首次获准请求开始；Lua 原子校验两个窗口后同时增加，超额不增加、不延长窗口。
+花括号为 Redis Cluster hash tag，保证同一用户的两个键位于同一槽；多个后端须连接同一 Redis 数据空间并使用一致配置。
+计数不包含聊天正文、密钥或业务明细。正式库存和流水仍在 PostgreSQL；聊天上下文仍在后端内存。
+本地 Compose 使用独立数据卷与 AOF everysec；正常重启保留计数，异常崩溃可能丢失尚未刷盘的更新，不作为计费账本。

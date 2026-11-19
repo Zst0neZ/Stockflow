@@ -4,12 +4,32 @@ spring:
 
   ai:
     model:
-      chat: none
+      chat: deepseek
+    deepseek:
+      api-key: ${DEEPSEEK_API_KEY}
+      base-url: https://api.deepseek.com
+      chat:
+        model: deepseek-flash
+        max-tokens: 1024
+        thinking:
+          type: disabled
+    retry:
+      max-attempts: 2
+      backoff:
+        initial-interval: 1s
 
   datasource:
     url: jdbc:postgresql://localhost:5432/${POSTGRES_DB}
     username: ${POSTGRES_USER}
     password: ${POSTGRES_PASSWORD}
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      connect-timeout: 2s
+      timeout: 2s
 
   jpa:
     hibernate:
@@ -27,3 +47,10 @@ management:
 
 jwt:
   secret: ${JWT_SECRET}
+
+stockflow:
+  ai:
+    rate-limit:
+      enabled: ${AI_RATE_LIMIT_ENABLED:true}
+      minute-limit: ${AI_RATE_LIMIT_MINUTE_LIMIT:10}
+      daily-limit: ${AI_RATE_LIMIT_DAILY_LIMIT:100}
