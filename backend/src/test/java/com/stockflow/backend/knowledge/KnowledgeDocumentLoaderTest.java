@@ -19,8 +19,8 @@ class KnowledgeDocumentLoaderTest {
         assertEquals(8, corpus.documents().stream().map(document -> document.getMetadata().get("source")).distinct().count());
         assertTrue(corpus.documents().stream().noneMatch(document -> document.getText().contains("E01 |")));
         var counting = corpus.documents().stream().filter(document -> document.getMetadata().get("ruleId").equals("KB-COUNT-005")).findFirst().orElseThrow();
-        assertTrue(counting.getText().contains("不能承诺"));
-        assertTrue(counting.getText().contains("从当时的 110 调到 97"));
+        assertTrue(counting.getText().contains("旧盘点会被拒绝"));
+        assertTrue(counting.getText().contains("使用同一编号和相同内容重试会返回原流水"));
         assertEquals(corpus.revision(), loader.load("bge-m3", 1024).revision());
     }
 

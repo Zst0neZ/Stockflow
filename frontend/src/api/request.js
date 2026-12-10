@@ -50,12 +50,16 @@ export async function request(path, options = {}) {
       await router.replace({ name: 'login' })
     }
 
-    const message =
+    const apiMessage =
       typeof data?.message === 'string' && data.message.trim()
         ? data.message
-        : `请求失败，状态码：${response.status}`
+        : null
 
-    throw new Error(message)
+    const error = new Error(apiMessage ?? `请求失败，状态码：${response.status}`)
+    error.status = response.status
+    error.hasApiMessage = apiMessage !== null
+    if (typeof data?.code === 'string') error.code = data.code
+    throw error
   }
 
   return data

@@ -2,6 +2,7 @@ package com.stockflow.backend.inventory;
 
 import com.stockflow.backend.product.Product;
 import com.stockflow.backend.product.ProductRepository;
+import com.stockflow.backend.product.ProductRequest;
 import com.stockflow.backend.product.ProductService;
 import com.stockflow.backend.user.User;
 import com.stockflow.backend.user.UserRepository;
@@ -13,6 +14,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.util.List;
@@ -32,6 +36,8 @@ class InventoryConcurrencyIntegrationTest {
     @Autowired UserRepository userRepository;
     @Autowired ProductService productService;
     @Autowired WarehouseService warehouseService;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired PlatformTransactionManager transactionManager;
 
     private Product product;
     private Warehouse warehouse;
@@ -101,6 +107,89 @@ class InventoryConcurrencyIntegrationTest {
     }
 
     @Test
+    void staleAdjustmentLeavesAllOperationsInBatchUnapplied() {
+        var stockIn = operation(UUID.randomUUID(), TransactionType.STOCK_IN, "2.000", "批量入库");
+        var adjustment = operation(UUID.randomUUID(), TransactionType.ADJUSTMENT, "8.000", "盘点");
+        var preview = service.preview(new BatchInventoryOperationRequest(List.of(stockIn, adjustment)));
+        assertThat(preview.valid()).isTrue();
+        assertThat(preview.operations().get(1).beforeQuantity()).isEqualByComparingTo("12.000");
+
+        service.operate(operation(UUID.randomUUID(), TransactionType.STOCK_IN, "5.000", "并发入库"), operator.getId());
+        var confirmed = new BatchInventoryOperationRequest(List.of(stockIn,
+                withExpectedVersion(adjustment, preview.operations().get(1).inventoryVersion())));
+
+        assertThatThrownBy(() -> service.operateBatch(confirmed, operator.getId()))
+                .isInstanceOf(InventoryPreviewStaleException.class);
+        assertThat(currentQuantity()).isEqualByComparingTo("15.000");
+        assertThat(transactionRepository.findByRequestId(stockIn.requestId())).isEmpty();
+        assertThat(transactionRepository.findByRequestId(adjustment.requestId())).isEmpty();
+    }
+
+    @Test
+    void newAdjustmentRequiresVersionButSuccessfulRequestCanBeRetriedAfterStockChanges() {
+        var draft = operation(UUID.randomUUID(), TransactionType.ADJUSTMENT, "8.000", "盘点");
+        assertThatThrownBy(() -> service.operate(draft, operator.getId()))
+                .isInstanceOf(InventoryPreviewStaleException.class);
+
+        Long version = service.preview(new BatchInventoryOperationRequest(List.of(draft)))
+                .operations().getFirst().inventoryVersion();
+        var confirmed = withExpectedVersion(draft, version);
+        var completed = service.operate(confirmed, operator.getId());
+        service.operate(operation(UUID.randomUUID(), TransactionType.STOCK_IN, "2.000", "后续入库"), operator.getId());
+
+        var retry = service.operate(confirmed, operator.getId());
+        assertThat(retry.id()).isEqualTo(completed.id());
+        assertThat(retry.afterQuantity()).isEqualByComparingTo("8.000");
+        assertThat(currentQuantity()).isEqualByComparingTo("10.000");
+        assertThat(transactionRepository.countByProductIdAndWarehouseId(product.getId(), warehouse.getId()))
+                .isEqualTo(2);
+    }
+
+    @Test
+    void batchUsesTheSameInitialVersionForRepeatedAdjustmentsToMissingStock() {
+        inventoryRepository.findByProductIdAndWarehouseId(product.getId(), warehouse.getId())
+                .ifPresent(inventoryRepository::delete);
+        var stockIn = operation(UUID.randomUUID(), TransactionType.STOCK_IN, "5.000", "首次入库");
+        var firstAdjustment = operation(UUID.randomUUID(), TransactionType.ADJUSTMENT, "4.000", "盘点 A");
+        var secondAdjustment = operation(UUID.randomUUID(), TransactionType.ADJUSTMENT, "6.000", "盘点 B");
+        var preview = service.preview(new BatchInventoryOperationRequest(List.of(stockIn, firstAdjustment, secondAdjustment)));
+
+        assertThat(preview.valid()).isTrue();
+        assertThat(preview.operations()).extracting(InventoryOperationPreview::inventoryVersion).containsExactly(-1L, -1L, -1L);
+        var batch = new BatchInventoryOperationRequest(List.of(stockIn,
+                withExpectedVersion(firstAdjustment, -1L), withExpectedVersion(secondAdjustment, -1L)));
+        var completed = service.operateBatch(batch, operator.getId());
+        var retry = service.operateBatch(batch, operator.getId());
+
+        assertThat(retry.transactions()).extracting(InventoryTransactionResponse::id)
+                .containsExactlyElementsOf(completed.transactions().stream().map(InventoryTransactionResponse::id).toList());
+        assertThat(currentQuantity()).isEqualByComparingTo("6.000");
+        assertThat(transactionRepository.countByProductIdAndWarehouseId(product.getId(), warehouse.getId()))
+                .isEqualTo(3);
+    }
+
+    @Test
+    void productDisableWaitsForConcurrentStockIn() throws Exception {
+        setStockToZero();
+        assertCatalogChangeBlockedByStockIn(() -> productService.setEnabled(product.getId(), false), "商品仍有库存");
+        assertThat(productRepository.findById(product.getId()).orElseThrow().isEnabled()).isTrue();
+    }
+
+    @Test
+    void warehouseDisableWaitsForConcurrentStockIn() throws Exception {
+        setStockToZero();
+        assertCatalogChangeBlockedByStockIn(() -> warehouseService.setEnabled(warehouse.getId(), false), "仓库仍有库存");
+        assertThat(warehouseRepository.findById(warehouse.getId()).orElseThrow().isEnabled()).isTrue();
+    }
+
+    @Test
+    void productUnitUpdateWaitsForFirstConcurrentTransaction() throws Exception {
+        var update = new ProductRequest(product.getSku(), product.getName(), "箱", product.getSafetyStock());
+        assertCatalogChangeBlockedByStockIn(() -> productService.update(product.getId(), update), "不能修改计量单位");
+        assertThat(productRepository.findById(product.getId()).orElseThrow().getUnit()).isEqualTo("件");
+    }
+
+    @Test
     void inventorySearchIncludesDatabasePagedResult() {
         var page = service.list(product.getSku(), warehouse.getId(), false, 0, 20);
 
@@ -162,7 +251,57 @@ class InventoryConcurrencyIntegrationTest {
 
     private InventoryOperationRequest operation(UUID id, TransactionType type, String quantity, String reason) {
         return new InventoryOperationRequest(id, type, product.getId(), warehouse.getId(),
-                new BigDecimal(quantity), reason, null);
+                new BigDecimal(quantity), reason, null, null);
+    }
+
+    private InventoryOperationRequest withExpectedVersion(InventoryOperationRequest draft, Long version) {
+        return new InventoryOperationRequest(draft.requestId(), draft.type(), draft.productId(), draft.warehouseId(),
+                draft.quantity(), draft.reason(), draft.note(), version);
+    }
+
+    private void setStockToZero() {
+        Inventory stock = inventoryRepository.findByProductIdAndWarehouseId(product.getId(), warehouse.getId()).orElseThrow();
+        stock.changeQuantity(BigDecimal.ZERO);
+        inventoryRepository.saveAndFlush(stock);
+    }
+
+    private void assertCatalogChangeBlockedByStockIn(Runnable catalogChange, String conflictMessage) throws Exception {
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            var transaction = new TransactionTemplate(transactionManager);
+            var contenderPid = new CompletableFuture<Integer>();
+            Future<?> contender = transaction.execute(status -> {
+                service.operate(operation(UUID.randomUUID(), TransactionType.STOCK_IN, "2.000", "并发入库"), operator.getId());
+                Future<?> future = executor.submit(() -> transaction.executeWithoutResult(ignored -> {
+                    contenderPid.complete(jdbc.queryForObject("select pg_backend_pid()", Integer.class));
+                    catalogChange.run();
+                }));
+                awaitDatabaseLock(future, contenderPid);
+                return future;
+            });
+            assertThatThrownBy(() -> contender.get(5, TimeUnit.SECONDS))
+                    .isInstanceOf(ExecutionException.class)
+                    .cause().isInstanceOf(ResponseStatusException.class).hasMessageContaining(conflictMessage);
+        }
+    }
+
+    private void awaitDatabaseLock(Future<?> contender, CompletableFuture<Integer> contenderPid) {
+        try {
+            int pid = contenderPid.get(5, TimeUnit.SECONDS);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!contender.isDone() && System.nanoTime() < deadline) {
+                if (Boolean.TRUE.equals(jdbc.queryForObject("select cardinality(pg_blocking_pids(?)) > 0",
+                        Boolean.class, pid))) {
+                    return;
+                }
+                Thread.sleep(10);
+            }
+            throw new AssertionError("基础资料变更没有等待库存事务的行锁");
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("等待数据库行锁时被中断", exception);
+        } catch (ExecutionException | TimeoutException exception) {
+            throw new AssertionError("无法获取并发事务的 PostgreSQL 进程编号", exception);
+        }
     }
 
     private BigDecimal currentQuantity() {

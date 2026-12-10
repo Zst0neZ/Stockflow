@@ -1,6 +1,6 @@
 # StockFlow 当前 API 文档
 
-更新日期：2026-11-02。本文基于仓库中的 Controller、Service、安全配置和异常处理器编写，不是某次运行环境的接口实测报告。本文只列当前已实现接口，规划见 [PRD.md](PRD.md)，数据库细节见 [DATABASE.md](DATABASE.md)。
+更新日期为 2026-12-02。本文依据仓库中的 Controller、Service、安全配置和异常处理器说明当前接口。产品规划和数据库结构另见 [PRD.md](PRD.md) 与 [DATABASE.md](DATABASE.md)。
 
 > 商品、仓库、当前库存和流水列表统一返回分页对象：`content`、`page`、`size`、`totalElements`、`totalPages`。页码从 0 开始，默认每页 20 条，每页允许 1～100 条。
 
@@ -29,8 +29,10 @@ Authorization: Bearer <登录返回的完整 token>
 | `POST /api/auth/login` | 允许匿名调用 |
 | 已暴露的 `GET /actuator/**` | 允许匿名调用；目前只暴露 `health` 端点及默认发现入口 |
 | Spring 内部 `ERROR` 分发 | 允许处理，避免错误响应再次被权限规则拦截 |
-| `/api/users` 及 `/api/users/**` | 必须具有 JWT 中的 `admin` 角色；路径匹配不代表子接口已实现 |
-| 其他普通请求 | 必须通过认证；认证通过不代表该路径一定存在 |
+| `/api/users`、`/api/users/**`、`/api/knowledge`、`/api/knowledge/**` | 要求 `admin` |
+| 商品、仓库新增、编辑与启停，单条库存操作和批量执行 | 要求 `operator` |
+| 商品、仓库、库存和流水查询，批量预览，AI 聊天和会话删除 | 要求有效登录 |
+| 其他普通请求 | 要求有效登录 |
 
 公开接口通常不携带 `Authorization`。如果主动携带无效 Bearer Token，JWT 过滤器仍可能在进入公开接口前拒绝该请求；前端的 `requiresAuth: false` 会省略 Token。
 
@@ -40,7 +42,7 @@ JWT 使用 HS256，签发有效期为 15 分钟。包含 `iss=stockflow`、`sub=
 
 当前边界：
 
-- `roles` 已映射为 Spring Security 权限：`admin` → `ROLE_admin`、`operator` → `ROLE_operator`、`viewer` → `ROLE_viewer`。支持多个角色，`admin` 不自动获得 `operator` 权限；用户列表和角色修改接口均要求 `admin`，库存写接口尚未实现。
+- `roles` 映射为 Spring Security 权限 `ROLE_admin`、`ROLE_operator`、`ROLE_viewer`。多角色权限取并集。库存执行需要显式分配 `operator`。
 - `enabled` 在登录及每次 JWT 认证时检查；数据库中被停用或删除的用户后续请求被拒绝。
 - `authVersion` 与数据库比较。通过角色修改接口实际变更角色后，版本增加，被修改用户的全部旧 Token 在后续请求中返回 401。已在处理中的请求不保证立即中断。
 - 无刷新 Token、修改密码、服务端退出或 Token 撤销接口。
@@ -55,8 +57,17 @@ JWT 使用 HS256，签发有效期为 15 分钟。包含 `iss=stockflow`、`sub=
 | GET | `/api/auth/me` | 读取已认证 Token 中的用户 ID | 200 | 是 |
 | GET | `/api/users` | 查询用户列表和角色 | 200 | 是，必须有 `admin` |
 | PUT | `/api/users/{userId}/roles` | 替换其他用户的角色集合 | 200 | 是，必须有 `admin` |
-| POST | `/api/ai/chat` | 连续问答与 SKU 库存查询 | 200 | 是，任何已认证角色 |
+| GET | `/api/products`、`/api/warehouses` | 商品、仓库分页 | 200 | 是 |
+| POST | `/api/products`、`/api/warehouses` | 新增商品、仓库 | 201 | 是，必须有 `operator` |
+| PUT | `/api/products/{id}`、`/api/warehouses/{id}` | 编辑商品、仓库 | 200 | 是，必须有 `operator` |
+| PATCH | `/api/products/{id}/status`、`/api/warehouses/{id}/status` | 启用或停用商品、仓库 | 200 | 是，必须有 `operator` |
+| GET | `/api/inventory`、`/api/inventory/transactions` | 当前库存、低库存与流水分页 | 200 | 是 |
+| POST | `/api/inventory/transactions` | 执行单条库存操作 | 201 | 是，必须有 `operator` |
+| POST | `/api/inventory/operations/preview` | 预览库存批次 | 200 | 是 |
+| POST | `/api/inventory/operations/batch` | 执行库存批次 | 201 | 是，必须有 `operator` |
+| POST | `/api/ai/chat` | 连续问答、库存查询、草稿与知识检索 | 200 | 是 |
 | DELETE | `/api/ai/conversations/{conversationId}` | 删除当前用户的对话上下文 | 204 | 是 |
+| POST | `/api/knowledge/reindex`、`/api/knowledge/search` | 知识索引导入、召回诊断 | 200 | 是，必须有 `admin` |
 | GET | `/actuator/health` | Actuator 健康检查 | 通常 200 | 否 |
 | GET | `/actuator` | Actuator 默认端点发现入口 | 通常 200 | 否 |
 
@@ -288,7 +299,7 @@ GET /actuator/health
 ```
 
 - HTTP 状态码放在 HTTP 响应状态中，不重复放进正文。
-- 暂不定义每个业务错误的专属编号，也没有统一 `success`、`code` 或 `data` 包装。
+- 盘点预览缺失或过期时，错误正文另含机器可读的 `code: "INVENTORY_PREVIEW_STALE"`。其他业务错误沿用 `message`。
 - 前端显示 `message`，不依靠提示文字判断权限。
 - 参数校验只返回一条有效字段提示，不返回完整字段错误列表。
 - 原始 SQL、堆栈和内部异常原因不直接返回客户端；未预期异常写入后端日志。
@@ -298,15 +309,19 @@ GET /actuator/health
 
 | 状态 | 当前用途 |
 |---|---|
-| 200 | 登录或身份查询成功 |
-| 201 | 注册创建成功 |
+| 200 | 登录、查询、编辑、预览或 AI 问答成功 |
+| 201 | 注册、新建基础资料或执行库存操作成功 |
+| 204 | AI 会话删除已处理 |
 | 400 | 字段校验失败、请求正文不合法等 |
 | 401 | 登录凭据错误，或缺失/无效/过期 Token |
 | 403 | 停用账号登录，或安全授权拒绝 |
 | 404 | 认证通过后请求不存在的资源等 MVC 错误；受保护路径可能先返回 401 |
 | 405 | 请求方式不支持；同样可能先受到 Security 检查 |
-| 409 | Service 检查到重复账号 |
+| 409 | 唯一编号冲突、库存业务规则拒绝、盘点预览过期或 AI 会话繁忙等 |
+| 429 | AI 聊天超过用户额度 |
 | 500 | 未预期的服务端异常 |
+| 502 | 聊天模型调用失败或无有效回答 |
+| 503 | AI 会话容量、限流服务、知识导入或健康检查暂不可用等 |
 
 ### 错误由谁生成
 
@@ -333,8 +348,8 @@ request('/auth/login', {
 - 默认 `GET`、默认 `requiresAuth=true`。公开注册和登录显式设置 `false`。
 - 基础地址取 `VITE_API_BASE_URL`，默认 `/api`；本地 Vite 代理转发到 `BACKEND_URL`，缺省为 `http://localhost:8080`。
 - 有 `body` 时自动 JSON 序列化；需要认证时从 Pinia 读取 Token 并添加 Bearer 请求头。
-- 成功时解析并返回 JSON；成功但正文为空时返回 `null`。当前五个业务接口均有 JSON 正文，尚无返回 204 的业务删除接口。
-- 失败时读取后端 `message` 并抛出普通 `Error`；没有可用 JSON/message 时使用 HTTP 状态兜底提示。成功响应是无法解析的非空内容时提示数据格式错误。
+- 成功时解析并返回 JSON。AI 会话删除返回空正文和 `204`，请求函数返回 `null`。
+- 失败时读取后端 `message` 并保留可用的业务错误 `code`。没有可用提示时使用 HTTP 状态提示。成功响应含无法解析的非空内容时提示数据格式错误。
 - 受保护请求返回 `401` 且当前仍使用本次请求的 Token 时，清空 Pinia 并跳转 `/login`。旧请求不清除后来重新登录得到的新 Token。
 - 登录接口的 `401` 只展示后端提示，不执行受保护请求的退出逻辑。
 - 前端的 `isLoggedIn` 只检查本地 Token 是否存在；真正有效性由后端验证。首页只展示本地资料，尚未发出受保护请求时不会自动发现 Token 过期。
@@ -351,6 +366,8 @@ request('/auth/login', {
 - Admin 登录跳转 `/admin`，能加载/搜索用户和确认角色修改；普通用户没有管理入口，直接打开该路由会返回首页。
 - 前端注册成功进入登录页；登录成功进入首页；退出后访问首页回到登录页。
 - 参数错误、业务异常、安全拒绝均有 `message`；未知服务器异常不暴露内部细节。
+- 库存批量预览后添加或删除操作，页面须重新预览。预览盘点后由另一事务变更同一库存，再确认时应收到 `INVENTORY_PREVIEW_STALE`，整批无变更。
+- 成功执行后使用同一请求编号和业务内容重试，应返回原流水。测试库中另验收出库竞争、批次回滚与入库和停用竞争。
 
 已有自动测试和已知覆盖边界见 [README](../README.md#4-验证命令)。
 
@@ -368,33 +385,42 @@ request('/auth/login', {
 | POST | `/api/warehouses` | 新增仓库 |
 | PUT | `/api/warehouses/{id}` | 编辑仓库 |
 | PATCH | `/api/warehouses/{id}/status` | 启用或停用仓库 |
-| GET | `/api/inventory` | 当前库存分页，支持商品、仓库和低库存筛选，包含零库存组合 |
-| POST | `/api/inventory/transactions` | 执行一条库存操作，保留兼容接口 |
+| GET | `/api/inventory` | 当前库存分页，支持 `keyword`、`warehouseId`、`lowStock`、`page`、`size`。启用商品与启用仓库间无库存记录的组合按零显示 |
+| POST | `/api/inventory/transactions` | 执行一条库存操作。盘点需要预览版本 |
 | GET | `/api/inventory/transactions` | 流水分页与筛选 |
 | POST | `/api/inventory/operations/preview` | 校验并预览 1～100 条操作，不修改库存 |
 | POST | `/api/inventory/operations/batch` | 用户确认后批量执行，全部成功或全部回滚 |
 
 流水筛选参数包括 `type`、`productId`、`warehouseId`、`operatorId`、`from`、`to`、`page`、`size`。`from` 为包含边界，`to` 为不包含边界，时间使用 ISO-8601，例如 `2026-11-01T00:00:00Z`。
 
-批量请求正文：
+商品新增和编辑接收 `sku`、`name`、`unit`、`safetyStock`，四项均必填。文本长度分别最多 64、100、20 字符。安全库存非负，最多 16 位整数和 3 位小数。仓库新增和编辑接收必填的 `code`、`name`、`address`，分别最多 64、100、255 字符。启停接口接收 `{"enabled":false}`。商品已有流水时不能变更单位，商品或仓库有正库存时不能停用。
+
+批量预览与执行使用 `operations` 数组。以下是从预览取得版本 `7` 后的批量执行示例。
 
 ```json
 {
   "operations": [
     {
       "requestId": "ae29fc7f-f915-42da-8bc6-37db83d754a2",
-      "type": "STOCK_OUT",
+      "type": "ADJUSTMENT",
       "productId": 1,
       "warehouseId": 1,
-      "quantity": 5,
-      "reason": "客户订单出库",
-      "note": "订单 SO-001"
+      "quantity": 97,
+      "reason": "月末实盘复核",
+      "note": "盘点单 C-001",
+      "expectedInventoryVersion": 7
     }
   ]
 }
 ```
 
-每条操作使用独立且稳定的 `requestId`。同一编号重试相同内容会返回原结果；类型、商品、仓库、数量、原因或备注任一不同则返回 `409`。同一批次不得出现重复编号。AI 使用边界见 [AI_BOUNDARIES.md](AI_BOUNDARIES.md)。
+单条执行直接提交数组中一个操作对象。`type` 为 `STOCK_IN`、`STOCK_OUT` 或 `ADJUSTMENT`。入库、出库数量须为正，盘点填写非负的最终实盘量。数量最多 16 位整数和 3 位小数，原因必填且最多 200 字符，备注可选且最多 500 字符。
+
+预览返回整体 `valid` 及每条操作的 `valid`、`error`、`beforeQuantity`、`projectedAfterQuantity`、`inventoryVersion` 等。版本取预览首次读取该商品与仓库组合时的库存行版本。同组合的操作按提交顺序计算预计余额，共用同一个初始版本。有效组合尚无库存行时版本为 `-1`。引用或数量校验失败、未读取库存时版本为 `null`。
+
+执行 `ADJUSTMENT` 时将相应预览的 `inventoryVersion` 原样传为 `expectedInventoryVersion`。预览、入库、出库均可省略此字段。新盘点缺少版本或版本已变化时返回 `409` 与 `{"message":"<提示>","code":"INVENTORY_PREVIEW_STALE"}`，批量执行整批回滚。核对后续收发和实盘记录，重新预览并确认后再提交。
+
+每条操作使用独立且稳定的 `requestId`。已执行的相同业务内容先按请求编号返回原流水，即使库存版本随后变化。类型、商品、仓库、数量、原因或备注不同则返回 `409`，同一批次不得出现重复编号。执行结果未知时保留原批次与原编号重试。单条执行返回流水对象，批量执行返回 `{"status":"COMPLETED","transactions":[...]}`。AI 使用边界见 [AI_BOUNDARIES.md](AI_BOUNDARIES.md)。
 
 ## AI 连续问答（2026-11-18 新增）
 
@@ -413,7 +439,7 @@ AI 配置统一位于 `application.yaml`，密钥从环境变量读取，不写�
 对话按 JWT 用户ID与会话UUID隔离，客户端不能指定所属用户。未知、过期或其他用户的会话返回404；
 同一会话正在处理时返回409。保留最近最多5轮成功问答、12000字符，历史回答最长保留4000字符；
 失败请求不保存，不记录工具响应明细。闲置30分钟过期并在后续访问时清理，全局最多256个会话，
-容量满时新建返回503。内存重启后清空，客户端需要新建对话。不包含RAG；聊天接口不执行业务写操作，可返回待确认的库存草稿。
+容量满时新建返回 503。后端重启清空会话，客户端需新建对话。聊天可使用只读知识检索并返回待确认的库存草稿，库存写入由用户通过独立执行接口确认。
 提供只读工具 `queryInventoryBySku(sku, page)`，只接受保留的用户历史消息或本次输入中出现的 SKU，精确区分大小写，
 通过 InventoryService 查询；每页最多20条，单次问答最多4次工具调用。
 
@@ -463,9 +489,8 @@ AI 配置统一位于 `application.yaml`，密钥从环境变量读取，不写�
 示例仅作格式参考，不保证示例编码存在；页面使用括号占位符提示填写实际商品和仓库信息。
 前端加入待确认列表时生成自己的稳定 requestId，最多组合 100 条；原始模型文本不会被解析为执行请求。
 编辑仅限提交前，任何修改使预览失效；预览调用现有 `POST /api/inventory/operations/preview`。
-预览通过并由用户点击确认后，调用现有 `POST /api/inventory/operations/batch`，后端重新校验、
-以 JWT 确定操作人，并在同一事务中写入库存和流水。AI 没有执行工具，发送“确认”不触发写操作。
-执行失败保留内容和 requestId，只能原批次重试或核对流水后放弃草稿；成功后清空，防止重复提交。
+预览通过并由用户点击确认后，调用 `POST /api/inventory/operations/batch`。盘点附带预览版本。后端重新校验，以 JWT 确定操作人，并在同一事务中写入库存和流水。AI 没有执行工具，发送“确认”不触发写操作。
+收到 `INVENTORY_PREVIEW_STALE` 后保留草稿并重新预览。执行结果未知时保留原批次和请求编号，按原请求重试或核对流水后放弃草稿。执行成功后清空草稿。
 不新增表或执行接口，不支持 AI 修改商品/仓库或历史流水。
 
 ### AI 商品关键词查询与近似结果（2026-11-19）

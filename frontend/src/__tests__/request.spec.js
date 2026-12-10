@@ -44,6 +44,18 @@ describe('request', () => {
     await expect(request('/auth/register', { requiresAuth: false })).rejects.toThrow('账号已存在')
   })
 
+  it('exposes the HTTP status and backend error code alongside the message', async () => {
+    fetch.mockResolvedValue(new Response(
+      '{"message":"库存已变化","code":"INVENTORY_PREVIEW_STALE"}', { status: 409 },
+    ))
+    await expect(request('/inventory/operations/batch', { method: 'POST' })).rejects.toMatchObject({
+      message: '库存已变化',
+      status: 409,
+      code: 'INVENTORY_PREVIEW_STALE',
+      hasApiMessage: true,
+    })
+  })
+
   it('does not clear the session for a public login failure', async () => {
     const auth = useAuthStore()
     auth.setSession('existing-token', { id: '1' })
@@ -76,6 +88,10 @@ describe('request', () => {
 
   it('falls back safely for a non-JSON error response', async () => {
     fetch.mockResolvedValue(new Response('<html>Bad gateway</html>', { status: 502 }))
-    await expect(request('/products')).rejects.toThrow('请求失败，状态码：502')
+    await expect(request('/products')).rejects.toMatchObject({
+      message: '请求失败，状态码：502',
+      status: 502,
+      hasApiMessage: false,
+    })
   })
 })

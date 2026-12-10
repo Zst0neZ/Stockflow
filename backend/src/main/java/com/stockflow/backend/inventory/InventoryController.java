@@ -5,7 +5,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
-import java.util.List;
+import java.util.Map;
 import java.time.Instant;
 import org.springframework.format.annotation.DateTimeFormat;
 import com.stockflow.backend.common.PageResponse;
@@ -15,6 +15,12 @@ import com.stockflow.backend.common.PageResponse;
 public class InventoryController {
     private final InventoryService service;
     public InventoryController(InventoryService service) { this.service = service; }
+
+    @ExceptionHandler(InventoryPreviewStaleException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    public Map<String, String> previewStale(InventoryPreviewStaleException exception) {
+        return Map.of("message", exception.getReason(), "code", InventoryPreviewStaleException.CODE);
+    }
 
     @GetMapping
     public PageResponse<InventoryResponse> list(@RequestParam(required = false) String keyword,

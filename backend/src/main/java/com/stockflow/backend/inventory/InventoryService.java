@@ -12,8 +12,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.util.*;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 import com.stockflow.backend.common.PageResponse;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -21,6 +19,8 @@ import java.time.Instant;
 
 @Service
 public class InventoryService {
+    private static final long NO_INVENTORY_VERSION = -1;
+
     private final InventoryRepository inventory;
     private final InventoryTransactionRepository transactions;
     private final ProductRepository products;
@@ -126,17 +126,20 @@ public class InventoryService {
         Optional<InventoryTransaction> duplicate = transactions.findByRequestId(request.requestId());
         if (duplicate.isPresent()) return duplicateResponse(duplicate.get(), request);
         Product product = products.findByIdForUpdate(request.productId()).orElseThrow(() -> notFound("商品不存在"));
-        Warehouse warehouse = warehouses.findById(request.warehouseId()).orElseThrow(() -> notFound("仓库不存在"));
+        Warehouse warehouse = warehouses.findByIdForUpdate(request.warehouseId()).orElseThrow(() -> notFound("仓库不存在"));
         User operator = users.findById(operatorId).orElseThrow(() -> notFound("操作用户不存在"));
-        Inventory current = inventory.findForUpdate(product.getId(), warehouse.getId())
-                .orElseGet(() -> inventory.saveAndFlush(new Inventory(product, warehouse)));
+        Inventory current = inventory.findForUpdate(product.getId(), warehouse.getId()).orElse(null);
+        requireCurrentPreview(request, current);
+        if (current == null) {
+            current = inventory.saveAndFlush(new Inventory(product, warehouse));
+        }
         return InventoryTransactionResponse.from(execute(request, product, warehouse, operator, current));
     }
 
     @Transactional(readOnly = true)
     public BatchInventoryPreviewResponse preview(BatchInventoryOperationRequest batch) {
         rejectDuplicateRequestIds(batch.operations());
-        Map<String, BigDecimal> projected = new HashMap<>();
+        Map<StockKey, StockSnapshot> projected = new HashMap<>();
         List<InventoryOperationPreview> result = new ArrayList<>();
         for (InventoryOperationRequest request : batch.operations()) {
             Product product = products.findById(request.productId()).orElse(null);
@@ -144,21 +147,25 @@ public class InventoryService {
             String error = validateReferencesAndQuantity(request, product, warehouse);
             BigDecimal before = null;
             BigDecimal after = null;
+            Long version = null;
             if (error == null) {
-                String stockKey = key(product.getId(), warehouse.getId());
-                before = projected.computeIfAbsent(stockKey, ignored -> inventory
+                StockKey stockKey = stockKey(request);
+                StockSnapshot snapshot = projected.computeIfAbsent(stockKey, ignored -> inventory
                         .findByProductIdAndWarehouseId(product.getId(), warehouse.getId())
-                        .map(Inventory::getQuantity).orElse(BigDecimal.ZERO));
+                        .map(current -> new StockSnapshot(current.getQuantity(), current.getVersion()))
+                        .orElse(new StockSnapshot(BigDecimal.ZERO, NO_INVENTORY_VERSION)));
+                before = snapshot.quantity();
+                version = snapshot.version();
                 after = calculateAfter(request, before);
                 if (after.signum() < 0) error = "库存不足，当前预计库存为 " + before.stripTrailingZeros().toPlainString();
                 else if (after.compareTo(before) == 0) error = "库存数量没有变化";
-                else projected.put(stockKey, after);
+                else projected.put(stockKey, new StockSnapshot(after, version));
             }
             result.add(new InventoryOperationPreview(request.requestId(), request.type(), request.productId(),
                     product == null ? null : product.getSku(), product == null ? null : product.getName(),
                     product == null ? null : product.getUnit(), request.warehouseId(),
                     warehouse == null ? null : warehouse.getCode(), warehouse == null ? null : warehouse.getName(),
-                    request.quantity(), before, after, request.reason().trim(), cleanNote(request.note()),
+                    request.quantity(), before, after, version, request.reason().trim(), cleanNote(request.note()),
                     error == null, error));
         }
         return new BatchInventoryPreviewResponse(result.stream().allMatch(InventoryOperationPreview::valid), result);
@@ -188,26 +195,27 @@ public class InventoryService {
         Map<Long, Product> productMap = new HashMap<>();
         batch.operations().stream().map(InventoryOperationRequest::productId).distinct().sorted().forEach(id ->
                 productMap.put(id, products.findByIdForUpdate(id).orElseThrow(() -> notFound("商品不存在: " + id))));
-        Map<Long, Warehouse> warehouseMap = batch.operations().stream().map(InventoryOperationRequest::warehouseId)
-                .distinct().collect(Collectors.toMap(Function.identity(), id -> warehouses.findById(id)
-                        .orElseThrow(() -> notFound("仓库不存在: " + id))));
+        Map<Long, Warehouse> warehouseMap = new HashMap<>();
+        batch.operations().stream().map(InventoryOperationRequest::warehouseId).distinct().sorted().forEach(id ->
+                warehouseMap.put(id, warehouses.findByIdForUpdate(id).orElseThrow(() -> notFound("仓库不存在: " + id))));
 
-        Map<String, Inventory> stockMap = new HashMap<>();
-        batch.operations().stream().sorted(Comparator.comparing(InventoryOperationRequest::productId)
-                .thenComparing(InventoryOperationRequest::warehouseId)).forEach(request -> {
-            String stockKey = key(request.productId(), request.warehouseId());
-            stockMap.computeIfAbsent(stockKey, ignored -> inventory
-                    .findForUpdate(request.productId(), request.warehouseId())
-                    .orElseGet(() -> inventory.saveAndFlush(new Inventory(
-                            productMap.get(request.productId()), warehouseMap.get(request.warehouseId())))));
-        });
+        Map<StockKey, Inventory> stockMap = new HashMap<>();
+        batch.operations().stream().map(InventoryService::stockKey).distinct()
+                .sorted(Comparator.comparingLong(StockKey::productId).thenComparingLong(StockKey::warehouseId))
+                .forEach(key -> stockMap.put(key, inventory.findForUpdate(key.productId(), key.warehouseId()).orElse(null)));
+
+        // Compare every adjustment against the locked initial state, including pairs with no inventory row yet.
+        for (InventoryOperationRequest request : batch.operations()) {
+            requireCurrentPreview(request, stockMap.get(stockKey(request)));
+        }
 
         List<InventoryTransactionResponse> responses = new ArrayList<>();
         for (InventoryOperationRequest request : batch.operations()) {
             Product product = productMap.get(request.productId());
             Warehouse warehouse = warehouseMap.get(request.warehouseId());
-            responses.add(InventoryTransactionResponse.from(execute(request, product, warehouse, operator,
-                    stockMap.get(key(product.getId(), warehouse.getId())))));
+            Inventory current = stockMap.computeIfAbsent(stockKey(request),
+                    ignored -> inventory.saveAndFlush(new Inventory(product, warehouse)));
+            responses.add(InventoryTransactionResponse.from(execute(request, product, warehouse, operator, current)));
         }
         return new BatchInventoryOperationResponse("COMPLETED", responses);
     }
@@ -244,7 +252,21 @@ public class InventoryService {
                 InventoryTransactionResponse::from);
     }
 
-    private static String key(Long productId, Long warehouseId) { return productId + ":" + warehouseId; }
+    private record StockKey(long productId, long warehouseId) {}
+    private record StockSnapshot(BigDecimal quantity, long version) {}
+
+    private static StockKey stockKey(InventoryOperationRequest request) {
+        return new StockKey(request.productId(), request.warehouseId());
+    }
+
+    private static void requireCurrentPreview(InventoryOperationRequest request, Inventory current) {
+        if (request.type() != TransactionType.ADJUSTMENT) return;
+        long currentVersion = current == null ? NO_INVENTORY_VERSION : current.getVersion();
+        if (!Objects.equals(request.expectedInventoryVersion(), currentVersion)) {
+            throw new InventoryPreviewStaleException();
+        }
+    }
+
     private static String cleanNote(String note) { return note == null || note.isBlank() ? null : note.trim(); }
     private static BigDecimal calculateAfter(InventoryOperationRequest request, BigDecimal before) {
         return switch (request.type()) {

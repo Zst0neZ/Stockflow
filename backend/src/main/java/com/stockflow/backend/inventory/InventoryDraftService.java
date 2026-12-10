@@ -69,7 +69,7 @@ public class InventoryDraftService {
                 continue;
             }
             var operation = new InventoryOperationRequest(UUID.randomUUID(), candidate.type(), product.getId(),
-                    warehouse.getId(), candidate.quantity(), candidate.reason(), candidate.note());
+                    warehouse.getId(), candidate.quantity(), candidate.reason(), candidate.note(), null);
             var violations = validator.validate(operation);
             if (!violations.isEmpty()) {
                 unresolved.add(label + violations.stream().map(v -> v.getMessage()).sorted().findFirst().orElse("操作无效"));

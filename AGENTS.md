@@ -7,7 +7,7 @@
 - Git 仓库根目录为 `Stockflow/`，它的上级 `stockflow_project/` 是工作区目录。以下命令均以 Git 仓库根目录为起点。
 - 修改前检查 `git status --short`，保留已有修改和未跟踪文件；不要覆盖、清理或提交与本次任务无关的内容。
 - 先阅读相关代码和文档。`README.md` 说明启动方法，`docs/PRD.md` 说明产品目标，`docs/API.md` 说明接口，`docs/DATABASE.md` 说明数据库，`docs/AI_BOUNDARIES.md` 说明应用内 AI 的业务边界。
-- 文档可能落后于实现。例如仓库已存在商品、仓库、库存业务和 V3 迁移，不能根据 README 的旧进度判断这些功能尚未开发。当前行为以代码和测试为依据，目标数据库状态以 Flyway 历史为依据；遇到差异时明确说明。
+- 当前行为以代码和测试为依据，目标数据库状态以 Flyway 历史为依据。发现文档差异时同步受影响的说明。
 
 ## 技术栈与目录
 
@@ -17,7 +17,7 @@
 - `backend/src/test/java/`：JUnit 测试和 Spring 集成测试。
 - `frontend/`：Vue 3、JavaScript、Vite、Vue Router、Pinia、Bootstrap；Node 版本以 `package.json` 的 `engines` 为准，依赖安装使用 `npm ci`。
 - `frontend/src/api/`：请求封装与业务 API；`stores/`：状态；`router/`：路由与守卫；`views/`：页面；`__tests__/`：Vitest 测试。
-- `docker-compose.yaml`：启动 PostgreSQL 17 和仅绑定回环端口的 Redis，不包含前后端服务。
+- `docker-compose.yaml`：启动 PostgreSQL 17 和仅绑定回环端口的 Redis。`knowledge` profile 提供独立的 pgvector 数据库。前后端在宿主机单独启动。
 
 ## 实现约定
 
@@ -31,6 +31,7 @@
 - 服务端必须独立验证权限，前端按钮和路由守卫不能替代服务端检查。角色编码为小写 `admin`、`operator`、`viewer`，不自动继承；不要假设 Admin 自动拥有 Operator 权限。
 - 保持账号启用检查、`authVersion` 失效机制、自改角色限制和最后启用管理员保护。变更认证或授权时补充相关回归验证。
 - 库存数量使用 `BigDecimal` 和数据库规定的精度；保留非负库存、停用商品/仓库校验、`requestId` 幂等校验、并发锁及固定锁定顺序。
+- 执行新盘点时校验预览返回的库存版本。已成功操作按原请求编号重试时先处理幂等结果。库存执行与商品、仓库启停及商品单位修改共用基础资料行锁。
 - 库存变动与正式流水在同一事务执行；批量操作必须全部成功或全部回滚。历史流水不可通过普通业务接口修改或删除。
 - 应用内 AI 库存功能遵循 `docs/AI_BOUNDARIES.md`：生成候选建议、后端预览、用户明确确认、后端重新校验、Service 事务执行；不能绕过此流程直接写库或调用 Repository。该规则针对业务数据操作，不禁止正常开发后端代码。
 

@@ -41,7 +41,7 @@ public class ProductService {
 
     @Transactional
     public ProductResponse update(long id, ProductRequest request) {
-        Product product = get(id);
+        Product product = getForUpdate(id);
         String sku = request.sku().trim();
         if (products.existsBySkuAndIdNot(sku, id)) throw new ResponseStatusException(HttpStatus.CONFLICT, "SKU 已存在");
         if (!product.getUnit().equals(request.unit().trim()) && transactions.existsByProductId(id)) {
@@ -53,7 +53,7 @@ public class ProductService {
 
     @Transactional
     public ProductResponse setEnabled(long id, boolean enabled) {
-        Product product = get(id);
+        Product product = getForUpdate(id);
         if (!enabled && inventory.existsByProductIdAndQuantityGreaterThan(id, java.math.BigDecimal.ZERO)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "商品仍有库存，不能停用");
         }
@@ -61,8 +61,8 @@ public class ProductService {
         return ProductResponse.from(product);
     }
 
-    private Product get(long id) {
-        return products.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "商品不存在"));
+    private Product getForUpdate(long id) {
+        return products.findByIdForUpdate(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "商品不存在"));
     }
 
     private static String normalize(String value) {

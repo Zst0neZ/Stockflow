@@ -1,15 +1,14 @@
 # StockFlow 当前数据库设计
 
-更新日期：2026-11-02。本文依据仓库中的 Flyway SQL、JPA 实体和业务代码编写，未连接或修改开发数据库，不表示已核验某个运行实例中的实际数据。
+更新日期为 2026-12-02。本文依据仓库中的 Flyway SQL、JPA 实体和业务代码说明结构与约束。运行环境的实际版本以各自的 Flyway 历史为准。
 
-当前结构依据：V1 用户与角色、[V2 商品/仓库/当前库存](../backend/src/main/resources/db/migration/V2__create_inventory_schema.sql) 迁移。接口字段见 [API.md](API.md)，产品规划见 [PRD.md](PRD.md)。开发者确认旧 V2/V3 尚未执行，因此合并为一个 V2；没有单独的 V3，也不代表已在开发数据库执行。
+业务库按 V1～V3 迁移。接口字段见 [API.md](API.md)，产品规划见 [PRD.md](PRD.md)。
 
 ## 1. 当前范围与维护原则
 
 - 数据库：PostgreSQL，Compose 使用 `postgres:17-alpine`。
-- 迁移共定义六张业务表：V1 的 `users`、`roles`、`user_roles`，V2 的 `products`、`warehouses`、`inventory`。实际应用到哪一版以目标数据库 Flyway 历史为准。
+- 迁移定义七张业务表。V1 定义 `users`、`roles`、`user_roles`，V2 定义 `products`、`warehouses`、`inventory`，V3 定义 `inventory_transactions`。
 - Flyway 还会维护 `flyway_schema_history` 迁移历史表，它不是业务表，具体列由 Flyway 管理，不在这里重复定义。
-- 商品、仓库、当前库存已有建表迁移及对应的 `Product`、`Warehouse`、`Inventory` JPA 实体；尚无对应 Repository、业务接口和页面。库存流水尚未建表。
 - 数据库结构以版本化迁移脚本为依据；本文说明字段含义和约束，不复制整份 DDL。
 - `spring.jpa.hibernate.ddl-auto=validate`：Hibernate 校验实体与数据库映射，不自动建表或改表。
 - `spring.flyway.enabled=true`：应用启动时由 Flyway 执行尚未应用的迁移。
@@ -24,6 +23,7 @@
 | `products` | `id` | 商品编码、名称、单位、安全库存阈值 |
 | `warehouses` | `id` | 仓库编码、名称、地址、启用状态 |
 | `inventory` | `id` | 商品在指定仓库中的数量和并发版本，商品/仓库组合唯一 |
+| `inventory_transactions` | `id` | 每笔库存变动与请求编号，关联商品、仓库和操作用户 |
 
 `user_roles.user_id` 指向 `users.id`；`user_roles.role_id` 指向 `roles.id`。一个用户可以有多个角色，一个角色可以分配给多个用户。当前关联表没有“每个用户至少一个角色”的数据库约束；注册逻辑会分配一个 `viewer`。
 
@@ -162,9 +162,9 @@ JPA 中 `User.roles` 使用 `@ManyToMany(fetch = FetchType.LAZY)` 和 `@JoinTabl
 | `created_at` | timestamptz | 必填，插入时默认当前时间 |
 | `updated_at` | timestamptz | 必填，插入时默认当前时间 |
 
-一条记录代表一种 SKU，不是每一件实物。`inventory.product_id` 外键引用该表。`numeric(19,3)` 在数据库赋值时可能舍入多余小数位，未来 API 仍需单独拒绝超过三位小数的输入。没有更新时间触发器，后续应用更新时须维护 `updated_at`。
+一条记录代表一种 SKU。`inventory.product_id` 和 `inventory_transactions.product_id` 外键引用该表。商品 API 拒绝超过三位小数的安全库存输入，PostgreSQL 直接赋值可能舍入。应用通过 JPA 维护 `updated_at`。
 
-Java 实体为 `com.stockflow.backend.product.Product`，`safetyStock` 使用 `BigDecimal`，时间使用 `Instant`，启用状态默认 true。实体通过 `@PrePersist` 和 `@PreUpdate` 维护 JPA 插入/更新的时间，没有反向库存集合。构造器并未实现完整业务参数校验，后续仍须由请求校验和 Service 约束非法输入。
+Java 实体为 `com.stockflow.backend.product.Product`，`safetyStock` 使用 `BigDecimal`，时间使用 `Instant`，启用状态默认 true。JPA 通过 `@PrePersist` 和 `@PreUpdate` 维护时间。请求和业务校验由 DTO 和 Service 负责。
 
 ## 8. warehouses：仓库表（V2）
 
@@ -184,29 +184,46 @@ Java 实体为 `com.stockflow.backend.warehouse.Warehouse`，字段长度与 V2 
 
 商品与仓库是多对多的业务关系，由 `inventory` 保存 `product_id`、`warehouse_id` 和 `quantity`，并限制组合唯一。`inventory` 意为“库存”，是有数量等业务属性的关联实体，不是“虚拟实体”；可以用业务名称而不必命名为 `product_warehouses`。
 
-商品/仓库停用前非零库存检查、商品已有流水后单位不可更改等规则，仍需后续业务服务及外键实现，不能靠当前基础表的 `enabled` 字段自动保证。
+有正库存时禁止停用商品或仓库，商品已有流水时禁止变更单位。库存执行、商品及仓库启停、商品修改单位使用对应基础资料行锁，持锁后检查规则。
 
 ## 9. inventory：当前库存表（V2）
 
 | 字段 | PostgreSQL 类型 | 规则与含义 |
 |---|---|---|
-| `id` | bigint | 自动生成的主键，方便后续实体映射 |
+| `id` | bigint | 自动生成的主键 |
 | `product_id` | bigint | 必填，外键引用 `products.id` |
 | `warehouse_id` | bigint | 必填，外键引用 `warehouses.id` |
 | `quantity` | numeric(19,3) | 必填，默认 0，非负且不能为 NaN；当前实际数量 |
-| `version` | bigint | 必填，默认 0，非负；后续应用并发控制版本 |
+| `version` | bigint | 必填，默认 0，非负。用于并发控制及盘点预览校验 |
 | `created_at` | timestamptz | 必填，插入时默认当前时间 |
 | `updated_at` | timestamptz | 必填，插入时默认当前时间 |
 
 `uk_inventory_product_warehouse` 限制同一个商品在同一个仓库只有一条库存记录。联合唯一约束支持商品方向查询，额外的 `idx_inventory_warehouse_id` 支持按仓库查询。外键没有删除级联，已有库存引用时不能直接删除对应商品或仓库。
 
-数量只在当前库存表中保存；商品总量通过跨仓库求和得到，不在 `products`、`warehouses` 重复存储。商品表的 `safety_stock` 是阈值，不是实际数量。尚无库存记录的商品/仓库组合仍由未来的查询逻辑按零处理，建表不会自动生成所有组合。
+各仓的当前数量保存在 `inventory`，商品总量可跨仓库求和。商品表的 `safety_stock` 是低库存阈值。查询启用商品和启用仓库组合时，未建库存行按零返回。实际数量严格小于阈值时标记为低库存。
 
 Java 实体为 `com.stockflow.backend.inventory.Inventory`。通过两个 `@ManyToOne(fetch = LAZY, optional = false)` 关联商品和仓库，关联列 `updatable=false`，不提供变更组合或删除级联。新对象数量为 `BigDecimal.ZERO`，通过已有商品和仓库构造；对应记录应先存在，再持久化库存。
 
-`version` 使用 `@Version Long`，新 Java 对象为 null，持久化时由 JPA 初始化及维护，不能自行设置。`@PrePersist` 和 `@PreUpdate` 维护 JPA 操作的时间。直接 SQL 更新仍不会自动递增版本或刷新时间。尚未实现入库、出库、盘点调整、流水与当前库存同事务更新、幂等或并发业务逻辑；实体映射不等于完整库存一致性机制。
+`version` 使用 `@Version Long`，由 JPA 初始化及维护。预览返回组合的初始版本，尚无库存行时返回 `-1`。执行盘点时在事务中比较预览版本与锁定的库存版本。批次内同组合的多条操作共用同一个初始版本。直接 SQL 更新不会自动递增版本或刷新时间。
 
-## 10. 连接、持久化与迁移
+## 10. inventory_transactions：库存流水表（V3）
+
+| 字段 | PostgreSQL 类型 | 规则与含义 |
+|---|---|---|
+| `id` | bigint | 自动生成的主键 |
+| `request_id` | uuid | 必填且唯一，用于幂等重试 |
+| `product_id`、`warehouse_id`、`operator_id` | bigint | 必填，分别引用商品、仓库、操作者 |
+| `type` | varchar(20) | `STOCK_IN`、`STOCK_OUT` 或 `ADJUSTMENT` |
+| `before_quantity`、`after_quantity` | numeric(19,3) | 必填且非负 |
+| `change_quantity` | numeric(19,3) | 必填且非零。变更后数量等于变更前数量加变化量 |
+| `reason`、`note` | varchar(200)、varchar(500) | 原因必填且非空白，备注可空 |
+| `created_at` | timestamptz | 必填，操作发生时间 |
+
+流水索引包含商品与操作时间、仓库与操作时间、操作者。正式库存操作在同一事务更新当前库存并写入流水，批量执行失败时一起回滚。旧流水通过查询接口读取，录入错误通过新的库存操作纠正。
+
+库存执行先锁定请求编号，对已执行的相同内容返回原流水。新操作按固定顺序锁定涉及的基础资料和库存行，再校验当前状态。基础资料行锁也保护尚无库存行的组合。
+
+## 11. 连接、持久化与迁移
 
 连接配置：
 
@@ -232,20 +249,18 @@ Compose 命名卷为 `stockflow_postgres_data`，挂载到 PostgreSQL 17 容器�
 |---|---|---|
 | V1 | `V1__create_initial_schema.sql` | 用户、角色、关联表及预置角色 |
 | V2 | `V2__create_inventory_schema.sql` | 商品、仓库、当前库存及外键和唯一约束 |
+| V3 | [`V3__create_inventory_transactions.sql`](../backend/src/main/resources/db/migration/V3__create_inventory_transactions.sql) | 库存流水、请求编号唯一约束、数量平衡、外键和索引 |
 
-本次仅因开发者确认旧 V2/V3 从未执行，才合并和更名；若其他环境已经应用旧脚本，应先核对迁移历史，不能直接沿用本次合并方式。后续使用新版本，例如 V3。已经执行过的迁移不要反复修改，应新增迁移文件，避免 Flyway 校验和不一致。不要用 `ddl-auto: update` 代替迁移。重启后端会由 Flyway 执行尚未应用的 V2；本次没有连接开发数据库执行迁移。
+后端启动时执行目标业务库尚未应用的迁移。盘点确认复用 V2 的 `inventory.version`，流水幂等复用 V3 的请求编号约束。未来的业务表结构变更新增后续版本的迁移，已应用的脚本应保留原样。
 
 目前不需要额外维护一份与 SQL 重复的“建表脚本文档”或数据库设计文件放进后端目录；本文集中说明结构，SQL 保持在后端的 Flyway 资源目录中。
 
-## 11. 后续待实现
+## 12. 后续待实现
 
-- 商品、仓库及当前库存 Repository、业务接口和页面；库存流水表及相关外键、幂等和事务约束。
-- 其他业务接口的角色权限检查与正式环境受控的管理员初始化。
+- 正式环境受控的管理员初始化。
 - 密码修改及账号启停接口，并接入现有令牌失效机制。
 - 服务端退出所需的令牌撤销存储，或其他明确的撤销方案。
 - 同名账号并发注册的数据库冲突到业务响应的转换。
-
-这些是待办，不是当前表或接口已支持的行为；新增实现后再同步更新本文及 API 文档。
 
 ## Redis AI 限额计数（2026-11-19）
 

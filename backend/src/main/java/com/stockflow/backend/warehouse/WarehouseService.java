@@ -40,7 +40,7 @@ public class WarehouseService {
 
     @Transactional
     public WarehouseResponse update(long id, WarehouseRequest request) {
-        Warehouse warehouse = get(id);
+        Warehouse warehouse = getForUpdate(id);
         String code = request.code().trim();
         if (warehouses.existsByCodeAndIdNot(code, id)) throw conflict("仓库编码已存在");
         warehouse.update(code, request.name().trim(), request.address().trim());
@@ -49,7 +49,7 @@ public class WarehouseService {
 
     @Transactional
     public WarehouseResponse setEnabled(long id, boolean enabled) {
-        Warehouse warehouse = get(id);
+        Warehouse warehouse = getForUpdate(id);
         if (!enabled && inventory.existsByWarehouseIdAndQuantityGreaterThan(id, BigDecimal.ZERO)) {
             throw conflict("仓库仍有库存，不能停用");
         }
@@ -57,8 +57,8 @@ public class WarehouseService {
         return WarehouseResponse.from(warehouse);
     }
 
-    private Warehouse get(long id) {
-        return warehouses.findById(id).orElseThrow(() ->
+    private Warehouse getForUpdate(long id) {
+        return warehouses.findByIdForUpdate(id).orElseThrow(() ->
                 new ResponseStatusException(HttpStatus.NOT_FOUND, "仓库不存在"));
     }
     private static ResponseStatusException badRequest(String message) {

@@ -109,7 +109,7 @@ onMounted(loadProducts)
   <main class="container py-4 py-lg-5">
     <div class="d-flex flex-column flex-md-row justify-content-between gap-3 mb-4">
       <div><p class="text-primary fw-semibold mb-1">CATALOG</p><h1 class="h3 mb-1">商品管理</h1><p class="text-body-secondary mb-0">维护 SKU、计量单位和安全库存；历史商品通过停用保留。</p></div>
-      <button class="btn btn-outline-primary align-self-start" :disabled="loading" @click="loadProducts">{{ loading ? '加载中…' : '刷新' }}</button>
+      <button class="btn btn-outline-primary align-self-start" :disabled="loading" @click="loadProducts()">{{ loading ? '加载中…' : '刷新' }}</button>
     </div>
     <div v-if="errorMessage" class="alert alert-danger" role="alert">{{ errorMessage }}</div>
     <div v-if="successMessage" class="alert alert-success" role="status">{{ successMessage }}</div>
